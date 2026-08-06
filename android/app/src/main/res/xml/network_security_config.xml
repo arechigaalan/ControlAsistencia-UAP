@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Bloquea HTTP sin cifrar en toda la aplicación. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <!-- Solo certificados emitidos por autoridades confiables del sistema. -->
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Regla explícita del servidor de autenticación. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">sinmes.uap.uaz.edu.mx</domain>
+    </domain-config>
+</network-security-config>

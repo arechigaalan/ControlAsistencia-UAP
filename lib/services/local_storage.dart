@@ -493,6 +493,129 @@ static Future<void> eliminarGrupoMateria({
   });
 }
 
+static Future<int> actualizarMateriaGrupo({
+  required String plantel,
+  required String semestre,
+  required String grupo,
+  required String turno,
+  required String modalidad,
+  required String materiaClaveActual,
+  required String materiaClaveNueva,
+  required String materiaNombreNueva,
+}) async {
+  final db = await DatabaseService.database;
+
+  return db.transaction<int>((txn) async {
+    final sesionesRows = await txn.rawQuery(
+      '''
+      SELECT DISTINCT session_id
+      FROM registros
+      WHERE plantel = ?
+        AND semestre = ?
+        AND grupo = ?
+        AND turno = ?
+        AND modalidad = ?
+        AND materia_clave = ?
+      ''',
+      [
+        plantel,
+        semestre,
+        grupo,
+        turno,
+        modalidad,
+        materiaClaveActual,
+      ],
+    );
+
+    final sessionIds = sesionesRows
+        .map((row) => (row['session_id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    if (sessionIds.isEmpty) return 0;
+
+    // Una sesión debe pertenecer a un solo grupo. Esta validación evita
+    // dejar la sesión con una materia y parte de sus registros con otra.
+    for (final sessionId in sessionIds) {
+      final fueraDelGrupo = await txn.rawQuery(
+        '''
+        SELECT COUNT(*) AS total
+        FROM registros
+        WHERE session_id = ?
+          AND NOT (
+            plantel = ?
+            AND semestre = ?
+            AND grupo = ?
+            AND turno = ?
+            AND modalidad = ?
+            AND materia_clave = ?
+          )
+        ''',
+        [
+          sessionId,
+          plantel,
+          semestre,
+          grupo,
+          turno,
+          modalidad,
+          materiaClaveActual,
+        ],
+      );
+
+      final valorTotal = fueraDelGrupo.first['total'];
+      final totalFuera = valorTotal is int
+          ? valorTotal
+          : int.tryParse((valorTotal ?? '0').toString()) ?? 0;
+
+      if (totalFuera > 0) {
+        throw StateError(
+          'No se puede cambiar la materia porque una sesión contiene '
+          'registros de más de un grupo.',
+        );
+      }
+    }
+
+    final registrosActualizados = await txn.update(
+      'registros',
+      {
+        'materia_clave': materiaClaveNueva,
+        'materia_nombre': materiaNombreNueva,
+        'sincronizado': 0,
+        'fecha_sincronizacion': null,
+      },
+      where: '''
+        plantel = ?
+        AND semestre = ?
+        AND grupo = ?
+        AND turno = ?
+        AND modalidad = ?
+        AND materia_clave = ?
+      ''',
+      whereArgs: [
+        plantel,
+        semestre,
+        grupo,
+        turno,
+        modalidad,
+        materiaClaveActual,
+      ],
+    );
+
+    final placeholders = List.filled(sessionIds.length, '?').join(', ');
+
+    await txn.rawUpdate(
+      '''
+      UPDATE sesiones
+      SET materia_clave = ?, materia_nombre = ?
+      WHERE session_id IN ($placeholders)
+      ''',
+      [materiaClaveNueva, materiaNombreNueva, ...sessionIds],
+    );
+
+    return registrosActualizados;
+  });
+}
+
 static Future<void> actualizarFechaSesionYRegistros({
   required String sessionId,
   required String fechaClase,

@@ -46,6 +46,7 @@ flutter_launcher_icons:
 flutter:
   uses-material-design: true
   assets:
+    - assets/icon/icon.png
     - assets/sounds/success_beep.wav
     - assets/sounds/error_beep.wav
     - assets/data/materias_2026.json

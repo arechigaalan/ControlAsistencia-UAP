@@ -14,6 +14,7 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   bool cargando = true;
   bool autenticado = false;
+  bool mostrarBienvenida = false;
 
   @override
   void initState() {
@@ -35,6 +36,7 @@ class _AuthGateState extends State<AuthGate> {
   void marcarAutenticado() {
     setState(() {
       autenticado = true;
+      mostrarBienvenida = true;
     });
   }
 
@@ -52,6 +54,8 @@ class _AuthGateState extends State<AuthGate> {
       );
     }
 
-    return const HomePage();
+    return HomePage(
+      mostrarBienvenida: mostrarBienvenida,
+    );
   }
 }

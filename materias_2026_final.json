@@ -246,6 +246,60 @@
     "plan": "04"
   },
   {
+    "clave": "CS3102",
+    "nombre": "CIENCIAS SOCIALES III",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "PM3102",
+    "nombre": "PENSAMIENTO MATEMATICO III",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "BBI102",
+    "nombre": "BASES DE LA BIOLOGIA",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "QME102",
+    "nombre": "QUIMICA, MATERIA Y ENERGIA",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "HU3102",
+    "nombre": "HUMANIDADES III",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "LI1102",
+    "nombre": "LITERATURA Y REDACCION I",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "IN3102",
+    "nombre": "INGLES III",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "OE3102",
+    "nombre": "ORIENTACION EDUCATIVA III",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
+    "clave": "FCO102",
+    "nombre": "FORMACION CORPORAL",
+    "semestre": "3",
+    "plan": "05"
+  },
+  {
     "clave": "02BIO1",
     "nombre": "BIOLOGIA I",
     "semestre": "3",
