@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../config/app_features.dart';
 import '../models/materia.dart';
 import '../models/registro_asistencia.dart';
 import '../models/session_data.dart';
@@ -14,7 +15,6 @@ import '../services/turno_helper.dart';
 import '../services/utils_fechas.dart';
 import '../widgets/lista_registros_sesion.dart';
 import '../widgets/overlay_estado.dart';
-import '../services/auth_service.dart';
 
 class ScannerPage extends StatefulWidget {
   final String tipoRegistro;
@@ -98,9 +98,9 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   Future<void> marcarAsistenciaATodos() async {
+  if (!AppFeatures.permitirAsistenciaMasiva) return;
   if (sesion == null || parcial == null) return;
 
-  final docenteId = await AuthService.obtenerDocenteIdInt();
   String plantelReferencia;
   String semestreReferencia;
   String grupoReferencia;
@@ -211,7 +211,7 @@ class _ScannerPageState extends State<ScannerPage> {
   );
 
   if (confirmar != true) return;
-  
+
   final ahora = DateTime.now();
   final nuevos = <RegistroAsistencia>[];
 
@@ -235,7 +235,6 @@ class _ScannerPageState extends State<ScannerPage> {
       fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
       codigo: 'ASISTENCIA_MANUAL_TODOS',
       parcial: parcial!,
-      docenteId: docenteId,
     );
 
     await LocalStorage.guardarRegistro(registro);
@@ -705,6 +704,7 @@ Future<void> initSesion() async {
 }
 
 Future<void> cambiarMateriaSesion() async {
+  if (!AppFeatures.permitirCambiarMateria) return;
   if (sesion == null) return;
 
   final nuevaMateria = await seleccionarMateriaSesion();
@@ -1300,8 +1300,6 @@ Future<void> cambiarMateriaSesion() async {
     final turno = partes[5];
     final modalidad = partes[6].toUpperCase();
     final curp = partes[7].toUpperCase();
-    final docenteId = await AuthService.obtenerDocenteIdInt();
-    final ahora = DateTime.now();
 
     if (plantel.isEmpty ||
         matricula.isEmpty ||
@@ -1363,6 +1361,8 @@ Future<void> cambiarMateriaSesion() async {
       return;
     }
 
+    final ahora = DateTime.now();
+
     final registro = RegistroAsistencia(
       idRegistro: generarIdRegistro(),
       sessionId: sesion!.sessionId,
@@ -1381,7 +1381,6 @@ Future<void> cambiarMateriaSesion() async {
       fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
       codigo: codigo,
       parcial: parcial!,
-      docenteId: docenteId,
     );
 
     await LocalStorage.guardarRegistro(registro);
@@ -1476,13 +1475,16 @@ Future<void> cambiarMateriaSesion() async {
             const SizedBox(height: 7),
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: () async {
-                final materias = await LocalStorage.obtenerMateriasDocente();
+              onTap: AppFeatures.permitirCambiarMateria
+                  ? () async {
+                      final materias =
+                          await LocalStorage.obtenerMateriasDocente();
 
-                if (materias.length <= 1) return;
+                      if (materias.length <= 1) return;
 
-                await cambiarMateriaSesion();
-              },
+                      await cambiarMateriaSesion();
+                    }
+                  : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(
@@ -1784,14 +1786,15 @@ Future<void> cambiarMateriaSesion() async {
             ),
           ),
           actions: [
-            IconButton(
-              tooltip: 'Marcar asistencia a todos',
-              icon: const Icon(
-                Icons.group_add,
-                color: Color(0xFFE3C076),
+            if (AppFeatures.permitirAsistenciaMasiva)
+              IconButton(
+                tooltip: 'Marcar asistencia a todos',
+                icon: const Icon(
+                  Icons.group_add,
+                  color: Color(0xFFE3C076),
+                ),
+                onPressed: marcarAsistenciaATodos,
               ),
-              onPressed: marcarAsistenciaATodos,
-            ),
             IconButton(
               tooltip: modoHorizontalExperimental
                   ? 'Desactivar vista horizontal experimental'

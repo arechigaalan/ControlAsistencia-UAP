@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import '../services/exportador_csv.dart';
+import '../config/app_features.dart';
 import '../services/local_storage.dart';
 import 'configurar_materias_page.dart';
 import 'estadisticas_grupos_page.dart';
 import 'scanner_page.dart';
 import 'ver_asistencias_page.dart';
-import '../services/sync_service.dart';
 import '../services/auth_service.dart';
 import 'auth_gate.dart';
 
@@ -24,9 +23,6 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   int totalSesiones = 0;
   int totalRegistros = 0;
-  int registrosSincronizados = 0;
-  int registrosPendientes = 0;
-  bool sincronizando = false;
   bool revisadoConfig = false;
   String primerNombreDocente = '';
 
@@ -81,6 +77,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _mostrarBienvenidaSiCorresponde() {
+    if (!AppFeatures.mostrarBienvenidaAnimada) return;
     if (!widget.mostrarBienvenida) return;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -136,14 +133,10 @@ class _HomePageState extends State<HomePage> {
   Future<void> cargarResumen() async {
     final sesiones = await LocalStorage.contarSesiones();
     final registros = await LocalStorage.contarRegistros();
-    final pendientes = await LocalStorage.contarRegistrosPendientesSincronizar();
-    final sincronizados = await LocalStorage.contarRegistrosSincronizados();
     if (!mounted) return;
     setState(() {
       totalSesiones = sesiones;
       totalRegistros = registros;
-      registrosPendientes = pendientes;
-      registrosSincronizados = sincronizados;
     });
   }
 
@@ -175,42 +168,23 @@ class _HomePageState extends State<HomePage> {
     await cargarResumen();
   }
 
-  Future<void> exportarCsv() async {
-    final path = await ExportadorCsv.exportarYCompartir();
+  void mostrarSincronizacionNoDisponible() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          path == null
-              ? 'No hay registros para exportar'
-              : 'CSV generado correctamente',
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Esta función aún no está disponible.',
+            textAlign: TextAlign.center,
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
         ),
-      ),
-    );
-  }
-
-  Future<void> sincronizar() async {
-    if (sincronizando) return;
-
-    setState(() {
-      sincronizando = true;
-    });
-
-    final resultado = await SyncService.sincronizarPruebaLocal();
-
-    if (!mounted) return;
-
-    setState(() {
-      sincronizando = false;
-    });
-
-    await cargarResumen();
-
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(resultado.mensaje)),
-    );
+      );
   }
 
   Future<void> abrirConfiguracion() async {
@@ -251,14 +225,15 @@ class _HomePageState extends State<HomePage> {
                 title: const Text('Configurar materias'),
                 onTap: () => Navigator.of(sheetContext).pop('materias'),
               ),
-              ListTile(
-                leading: const Icon(
-                  Icons.logout,
-                  color: Color(0xFFD93025),
+              if (AppFeatures.permitirCerrarSesion)
+                ListTile(
+                  leading: const Icon(
+                    Icons.logout,
+                    color: Color(0xFFD93025),
+                  ),
+                  title: const Text('Cerrar sesión'),
+                  onTap: () => Navigator.of(sheetContext).pop('logout'),
                 ),
-                title: const Text('Cerrar sesión'),
-                onTap: () => Navigator.of(sheetContext).pop('logout'),
-              ),
             ],
           ),
         ),
@@ -486,38 +461,40 @@ class _HomePageState extends State<HomePage> {
               ),
               child: Column(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        Icons.person_outline,
-                        color: Color(0xFFE3C076),
-                        size: 22,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          primerNombreDocente.isEmpty
-                              ? 'Hola'
-                              : 'Hola, $primerNombreDocente',
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                  if (AppFeatures.mostrarNombreDocenteEnInicio) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.person_outline,
+                            color: Color(0xFFE3C076),
+                            size: 22,
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              primerNombreDocente.isEmpty
+                                  ? 'Hola'
+                                  : 'Hola, $primerNombreDocente',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    height: 1,
-                    color: Colors.white.withValues(alpha: 0.18),
-                  ),
-                  const SizedBox(height: 16),
+                    ),
+                    const SizedBox(height: 18),
+                    Container(
+                      height: 1,
+                      color: Colors.white.withValues(alpha: 0.18),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   const Text(
                     'Sesiones registradas',
                     style: TextStyle(
@@ -561,25 +538,15 @@ class _HomePageState extends State<HomePage> {
               onTap: hayRegistros ? irEstadisticas : null,
             ),
             const SizedBox(height: 12),
-            _HomeActionCard(
-              icon: Icons.upload_file,
-              title: 'Exportar CSV',
-              subtitle: 'Generar archivo CSV con todos los registros.',
-              onTap: hayRegistros ? exportarCsv : null,
-            ),
-            const SizedBox(height: 12),
-            _HomeActionCard(
-              icon: Icons.sync,
-              title: sincronizando
-                  ? 'Sincronizando...'
-                  : 'Sincronizar',
-              subtitle:
-                  'Pendientes: $registrosPendientes · Sincronizados: $registrosSincronizados',
-              onTap: registrosPendientes > 0 && !sincronizando
-                  ? sincronizar
-                  : null,
-            ),
-            const SizedBox(height: 12),
+            if (AppFeatures.mostrarSincronizacion) ...[
+              _HomeActionCard(
+                icon: Icons.sync,
+                title: 'Sincronizar',
+                subtitle: 'Función disponible próximamente.',
+                onTap: mostrarSincronizacionNoDisponible,
+              ),
+              const SizedBox(height: 12),
+            ],
             _HomeActionCard(
               icon: Icons.delete_forever,
               title: 'Borrar registros',

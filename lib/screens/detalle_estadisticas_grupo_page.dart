@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../config/app_features.dart';
+
 import 'detalle_alumno_estadistica_page.dart';
 import '../services/local_storage.dart';
+import '../services/reporte_pdf_service.dart';
 import '../services/turno_helper.dart';
+import 'reporte_pdf_preview_page.dart';
 
 class DetalleEstadisticasGrupoPage extends StatefulWidget {
   final String plantel;
@@ -165,6 +169,47 @@ class _DetalleEstadisticasGrupoPageState
     return const Color(0xFFD93025);
   }
 
+  Future<void> _abrirReporteGrupo() async {
+    if (cargando || totalSesiones == 0 || alumnos.isEmpty) return;
+
+    final datos = ReporteGrupoData(
+      plantel: widget.plantel,
+      semestre: widget.semestre,
+      grupo: widget.grupo,
+      turno: TurnoHelper.nombreTurno(widget.turno),
+      modalidad: TurnoHelper.nombreModalidad(widget.modalidad),
+      materiaNombre: widget.materiaNombre,
+      parcial: parcialSeleccionado,
+      totalSesiones: totalSesiones,
+      promedioAsistencia: promedioAsistencia,
+      totalFaltas: totalFaltas,
+      alumnos: alumnos
+          .map(
+            (alumno) => ReporteGrupoAlumno(
+              nombre: alumno.nombre,
+              asistencias: alumno.asistencias,
+              justificadas: alumno.justificadas,
+              faltas: alumno.faltas,
+              porcentaje: alumno.porcentaje,
+            ),
+          )
+          .toList(),
+    );
+
+    final nombreArchivo = ReportePdfService.nombreArchivoGrupo(datos);
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ReportePdfPreviewPage(
+          titulo: 'Vista previa del reporte',
+          nombreArchivo: nombreArchivo,
+          buildPdf: (_) => ReportePdfService.generarReporteGrupo(datos),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tituloGrupo =
@@ -260,6 +305,35 @@ class _DetalleEstadisticasGrupoPageState
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  if (AppFeatures.mostrarReportesPdf &&
+                      totalSesiones > 0) ...[
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed:
+                            cargando || alumnos.isEmpty ? null : _abrirReporteGrupo,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFE3C076),
+                          foregroundColor: const Color(0xFF01152E),
+                          disabledBackgroundColor:
+                              const Color(0xFFE3C076).withValues(alpha: 0.45),
+                          disabledForegroundColor:
+                              const Color(0xFF01152E).withValues(alpha: 0.60),
+                          minimumSize: const Size.fromHeight(46),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          textStyle: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                        ),
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('Exportar reporte'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
