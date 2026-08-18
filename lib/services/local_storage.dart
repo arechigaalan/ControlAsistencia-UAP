@@ -2,13 +2,22 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../models/alumno.dart';
+import '../models/grupo_docente.dart';
 import '../models/materia.dart';
+import '../models/padron_alumno.dart';
 import '../models/registro_asistencia.dart';
 import '../models/session_data.dart';
 import 'database_service.dart';
 
 
 class LocalStorage {
+  static String _currentSessionKey(int docenteId) =>
+      docenteId > 0 ? 'current_session_id_$docenteId' : 'current_session_id';
+
+  static String _ultimoCodigoKey(int docenteId) =>
+      docenteId > 0 ? 'ultimo_codigo_$docenteId' : 'ultimo_codigo';
+
   static Future<void> guardarSesion(SessionData sesion) async {
     final db = await DatabaseService.database;
 
@@ -19,18 +28,18 @@ class LocalStorage {
     );
 
     await db.insert('app_state', {
-      'key': 'current_session_id',
+      'key': _currentSessionKey(sesion.docenteId),
       'value': sesion.sessionId,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  static Future<SessionData?> obtenerSesion() async {
+  static Future<SessionData?> obtenerSesion({int docenteId = 0}) async {
     final db = await DatabaseService.database;
 
     final state = await db.query(
       'app_state',
       where: 'key = ?',
-      whereArgs: ['current_session_id'],
+      whereArgs: [_currentSessionKey(docenteId)],
       limit: 1,
     );
 
@@ -131,22 +140,22 @@ class LocalStorage {
     );
   }
 
-  static Future<void> guardarUltimoCodigo(String codigo) async {
+  static Future<void> guardarUltimoCodigo(String codigo, {int docenteId = 0}) async {
     final db = await DatabaseService.database;
 
     await db.insert('app_state', {
-      'key': 'ultimo_codigo',
+      'key': _ultimoCodigoKey(docenteId),
       'value': codigo,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  static Future<String> obtenerUltimoCodigo() async {
+  static Future<String> obtenerUltimoCodigo({int docenteId = 0}) async {
     final db = await DatabaseService.database;
 
     final rows = await db.query(
       'app_state',
       where: 'key = ?',
-      whereArgs: ['ultimo_codigo'],
+      whereArgs: [_ultimoCodigoKey(docenteId)],
       limit: 1,
     );
 
@@ -163,16 +172,34 @@ class LocalStorage {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
 
-    await db.insert('alumnos', {
-      'curp': registro.curp,
-      'nombre': registro.nombre,
-      'matricula': registro.matricula,
-      'plantel': registro.plantel,
-      'semestre': registro.semestre,
-      'grupo': registro.grupo,
-      'turno': registro.turno,
-      'modalidad': registro.modalidad,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert(
+      'alumnos',
+      {
+        'curp': registro.curp.trim().toUpperCase(),
+        'nombre': registro.nombre,
+        'matricula': registro.matricula,
+        'identificador': registro.matricula,
+        'plantel': registro.plantel,
+        'semestre': registro.semestre,
+        'grupo': registro.grupo,
+        'turno': registro.turno,
+        'modalidad': registro.modalidad,
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+
+    await db.update(
+      'alumnos',
+      {
+        'nombre': registro.nombre,
+        if (registro.matricula.isNotEmpty) ...{
+          'matricula': registro.matricula,
+          'identificador': registro.matricula,
+        },
+      },
+      where: 'curp = ?',
+      whereArgs: [registro.curp.trim().toUpperCase()],
+    );
   }
 
   static Future<List<RegistroAsistencia>> obtenerTodosLosRegistros() async {
@@ -967,4 +994,386 @@ static Future<int> contarRegistrosSincronizados() async {
 
   return (result.first['total'] as int?) ?? 0;
 }
+
+  // =========================
+  // GRUPOS DEL DOCENTE
+  // =========================
+
+  static Future<int> guardarGrupoDocente(GrupoDocente grupo) async {
+    final db = await DatabaseService.database;
+    final ahora = DateTime.now().toIso8601String();
+
+    final existente = await db.query(
+      'grupos_docente',
+      columns: ['id', 'activo'],
+      where: '''
+        docente_id = ?
+        AND plantel = ?
+        AND modalidad = ?
+        AND turno = ?
+        AND semestre = ?
+        AND grupo = ?
+        AND materia_clave = ?
+      ''',
+      whereArgs: [
+        grupo.docenteId,
+        grupo.plantel,
+        grupo.modalidad,
+        grupo.turno,
+        grupo.semestre,
+        grupo.grupo.trim().toUpperCase(),
+        grupo.materiaClave,
+      ],
+      limit: 1,
+    );
+
+    if (existente.isNotEmpty) {
+      final id = existente.first['id'] as int;
+      await db.update(
+        'grupos_docente',
+        {
+          'materia_nombre': grupo.materiaNombre,
+          'plan': grupo.plan,
+          'activo': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return id;
+    }
+
+    return db.insert(
+      'grupos_docente',
+      {
+        'docente_id': grupo.docenteId,
+        'plantel': grupo.plantel,
+        'modalidad': grupo.modalidad,
+        'turno': grupo.turno,
+        'semestre': grupo.semestre,
+        'grupo': grupo.grupo.trim().toUpperCase(),
+        'materia_clave': grupo.materiaClave,
+        'materia_nombre': grupo.materiaNombre,
+        'plan': grupo.plan,
+        'activo': 1,
+        'fecha_creacion':
+            grupo.fechaCreacion.isEmpty ? ahora : grupo.fechaCreacion,
+      },
+    );
+  }
+
+  static Future<List<GrupoDocente>> obtenerGruposDocente(
+    int docenteId, {
+    bool soloActivos = true,
+  }) async {
+    final db = await DatabaseService.database;
+
+    final rows = await db.query(
+      'grupos_docente',
+      where: soloActivos ? 'docente_id = ? AND activo = 1' : 'docente_id = ?',
+      whereArgs: [docenteId],
+      orderBy:
+          'CAST(semestre AS INTEGER) ASC, plantel ASC, grupo ASC, materia_nombre ASC',
+    );
+
+    return rows.map(GrupoDocente.fromMap).toList();
+  }
+
+  static Future<bool> gruposDocenteConfigurados(int docenteId) async {
+    final db = await DatabaseService.database;
+    final result = await db.rawQuery(
+      '''
+      SELECT COUNT(*) AS total
+      FROM grupos_docente
+      WHERE docente_id = ? AND activo = 1
+      ''',
+      [docenteId],
+    );
+
+    final value = result.first['total'];
+    final total = value is int ? value : int.tryParse('$value') ?? 0;
+    return total > 0;
+  }
+
+  static Future<void> quitarGrupoDocente({
+    required int docenteId,
+    required int grupoDocenteId,
+  }) async {
+    final db = await DatabaseService.database;
+
+    await db.transaction((txn) async {
+      await txn.update(
+        'grupos_docente',
+        {'activo': 0},
+        where: 'id = ? AND docente_id = ?',
+        whereArgs: [grupoDocenteId, docenteId],
+      );
+
+      await txn.update(
+        'padron_grupo_materia',
+        {
+          'activo': 0,
+          'fecha_baja': DateTime.now().toIso8601String(),
+        },
+        where: 'grupo_docente_id = ? AND docente_id = ? AND activo = 1',
+        whereArgs: [grupoDocenteId, docenteId],
+      );
+    });
+  }
+
+  // =========================
+  // IDENTIDAD DEL ALUMNO
+  // =========================
+
+  static Future<void> guardarAlumnoIdentidad(Alumno alumno) async {
+    final db = await DatabaseService.database;
+    final curp = alumno.curp.trim().toUpperCase();
+    final identificador = alumno.identificador.trim();
+
+    if (curp.isEmpty) {
+      throw ArgumentError('La CURP no puede estar vacía.');
+    }
+
+    if (!alumno.identificadorValido) {
+      throw ArgumentError(
+        'El identificador debe tener 6 caracteres (aspirante) '
+        'u 8 caracteres (matrícula).',
+      );
+    }
+
+    await db.insert(
+      'alumnos',
+      {
+        'curp': curp,
+        'nombre': alumno.nombre.trim(),
+        'matricula': identificador,
+        'identificador': identificador,
+        'plantel': '',
+        'semestre': '',
+        'grupo': '',
+        'turno': '',
+        'modalidad': '',
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+
+    await db.update(
+      'alumnos',
+      {
+        'nombre': alumno.nombre.trim(),
+        'matricula': identificador,
+        'identificador': identificador,
+      },
+      where: 'curp = ?',
+      whereArgs: [curp],
+    );
+  }
+
+  static Future<Alumno?> obtenerAlumnoPorCurp(String curp) async {
+    final db = await DatabaseService.database;
+    final rows = await db.query(
+      'alumnos',
+      where: 'curp = ?',
+      whereArgs: [curp.trim().toUpperCase()],
+      limit: 1,
+    );
+
+    if (rows.isEmpty) return null;
+    return Alumno.fromMap(rows.first);
+  }
+
+  // =========================
+  // PADRÓN POR MATERIA-GRUPO
+  // =========================
+
+  static Future<void> agregarAlumnoAPadron({
+    required int docenteId,
+    required int grupoDocenteId,
+    required String curp,
+  }) async {
+    final db = await DatabaseService.database;
+    final curpNormalizada = curp.trim().toUpperCase();
+    final ahora = DateTime.now().toIso8601String();
+
+    final alumno = await db.query(
+      'alumnos',
+      columns: ['curp'],
+      where: 'curp = ?',
+      whereArgs: [curpNormalizada],
+      limit: 1,
+    );
+
+    if (alumno.isEmpty) {
+      throw StateError(
+        'El alumno debe guardarse por CURP antes de agregarlo al padrón.',
+      );
+    }
+
+    final grupo = await db.query(
+      'grupos_docente',
+      columns: ['id'],
+      where: 'id = ? AND docente_id = ? AND activo = 1',
+      whereArgs: [grupoDocenteId, docenteId],
+      limit: 1,
+    );
+
+    if (grupo.isEmpty) {
+      throw StateError('El grupo no pertenece al docente o está inactivo.');
+    }
+
+    final existente = await db.query(
+      'padron_grupo_materia',
+      columns: ['id'],
+      where: 'docente_id = ? AND grupo_docente_id = ? AND curp = ?',
+      whereArgs: [docenteId, grupoDocenteId, curpNormalizada],
+      limit: 1,
+    );
+
+    if (existente.isNotEmpty) {
+      await db.update(
+        'padron_grupo_materia',
+        {
+          'activo': 1,
+          'fecha_alta': ahora,
+          'fecha_baja': null,
+        },
+        where: 'id = ?',
+        whereArgs: [existente.first['id']],
+      );
+      return;
+    }
+
+    await db.insert(
+      'padron_grupo_materia',
+      {
+        'docente_id': docenteId,
+        'grupo_docente_id': grupoDocenteId,
+        'curp': curpNormalizada,
+        'activo': 1,
+        'fecha_alta': ahora,
+        'fecha_baja': null,
+      },
+    );
+  }
+
+  static Future<bool> alumnoPerteneceAPadron({
+    required int docenteId,
+    required int grupoDocenteId,
+    required String curp,
+  }) async {
+    final db = await DatabaseService.database;
+
+    final result = await db.rawQuery(
+      '''
+      SELECT COUNT(*) AS total
+      FROM padron_grupo_materia
+      WHERE docente_id = ?
+        AND grupo_docente_id = ?
+        AND curp = ?
+        AND activo = 1
+      ''',
+      [docenteId, grupoDocenteId, curp.trim().toUpperCase()],
+    );
+
+    final value = result.first['total'];
+    final total = value is int ? value : int.tryParse('$value') ?? 0;
+    return total > 0;
+  }
+
+  static Future<List<PadronAlumno>> obtenerPadronGrupoMateria({
+    required int docenteId,
+    required int grupoDocenteId,
+    bool soloActivos = true,
+  }) async {
+    final db = await DatabaseService.database;
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        p.id,
+        p.docente_id,
+        p.grupo_docente_id,
+        p.curp,
+        p.activo,
+        p.fecha_alta,
+        p.fecha_baja,
+        a.nombre,
+        COALESCE(NULLIF(a.identificador, ''), a.matricula) AS identificador
+      FROM padron_grupo_materia p
+      INNER JOIN alumnos a ON a.curp = p.curp
+      WHERE p.docente_id = ?
+        AND p.grupo_docente_id = ?
+        ${soloActivos ? 'AND p.activo = 1' : ''}
+      ORDER BY a.nombre ASC
+      ''',
+      [docenteId, grupoDocenteId],
+    );
+
+    return rows.map(PadronAlumno.fromMap).toList();
+  }
+
+  static Future<void> quitarAlumnoDelPadron({
+    required int docenteId,
+    required int grupoDocenteId,
+    required String curp,
+  }) async {
+    final db = await DatabaseService.database;
+
+    await db.update(
+      'padron_grupo_materia',
+      {
+        'activo': 0,
+        'fecha_baja': DateTime.now().toIso8601String(),
+      },
+      where: '''
+        docente_id = ?
+        AND grupo_docente_id = ?
+        AND curp = ?
+      ''',
+      whereArgs: [
+        docenteId,
+        grupoDocenteId,
+        curp.trim().toUpperCase(),
+      ],
+    );
+  }
+
+  static Future<List<PadronAlumno>> obtenerAlumnosSinRegistroEnSesion({
+    required int docenteId,
+    required int grupoDocenteId,
+    required String sessionId,
+  }) async {
+    final db = await DatabaseService.database;
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        p.id,
+        p.docente_id,
+        p.grupo_docente_id,
+        p.curp,
+        p.activo,
+        p.fecha_alta,
+        p.fecha_baja,
+        a.nombre,
+        COALESCE(NULLIF(a.identificador, ''), a.matricula) AS identificador
+      FROM padron_grupo_materia p
+      INNER JOIN alumnos a ON a.curp = p.curp
+      WHERE p.docente_id = ?
+        AND p.grupo_docente_id = ?
+        AND p.activo = 1
+        AND NOT EXISTS (
+          SELECT 1
+          FROM registros r
+          WHERE r.session_id = ?
+            AND r.docente_id = ?
+            AND r.curp = p.curp
+        )
+      ORDER BY a.nombre ASC
+      ''',
+      [docenteId, grupoDocenteId, sessionId, docenteId],
+    );
+
+    return rows.map(PadronAlumno.fromMap).toList();
+  }
+
 }

@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../config/app_features.dart';
-
 import 'detalle_alumno_estadistica_page.dart';
 import '../services/local_storage.dart';
 import '../services/reporte_pdf_service.dart';
@@ -305,8 +303,7 @@ class _DetalleEstadisticasGrupoPageState
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  if (AppFeatures.mostrarReportesPdf &&
-                      totalSesiones > 0) ...[
+                  if (totalSesiones > 0) ...[
                     const SizedBox(height: 14),
                     SizedBox(
                       width: double.infinity,

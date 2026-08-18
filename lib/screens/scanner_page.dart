@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-import '../config/app_features.dart';
 import '../models/materia.dart';
 import '../models/registro_asistencia.dart';
 import '../models/session_data.dart';
@@ -98,7 +97,6 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   Future<void> marcarAsistenciaATodos() async {
-  if (!AppFeatures.permitirAsistenciaMasiva) return;
   if (sesion == null || parcial == null) return;
 
   String plantelReferencia;
@@ -594,56 +592,64 @@ Future<void> initSesion() async {
         await LocalStorage.eliminarSesionPorId(sesionGuardada.sessionId);
         await LocalStorage.guardarUltimoCodigo('');
       } else {
-        final ultimo = await LocalStorage.obtenerUltimoCodigo();
-        final primero = lista.first;
+        final fechaActual = UtilsFechas.fechaClase(widget.fechaClase);
+        final esMismoDia = sesionGuardada.fechaClase == fechaActual;
 
-        grupoSesion = TurnoHelper.grupoCompleto(
-          semestre: primero.semestre,
-          grupo: primero.grupo,
-        );
+        // Solo se ofrece continuar una sesión si pertenece al mismo día.
+        // Si es de un día anterior, se conserva en el historial y se crea
+        // directamente una sesión nueva.
+        if (esMismoDia) {
+          final ultimo = await LocalStorage.obtenerUltimoCodigo();
+          final primero = lista.first;
 
-        turnoSesion = TurnoHelper.nombreTurno(primero.turno);
-        modalidadSesion = TurnoHelper.nombreModalidad(primero.modalidad);
-        plantelSesion = primero.plantel;
+          grupoSesion = TurnoHelper.grupoCompleto(
+            semestre: primero.semestre,
+            grupo: primero.grupo,
+          );
 
-        if (!mounted) return;
-
-        final decision = await dialogoSesion(
-          lista.length,
-          sesionGuardada.materiaNombre,
-          sesionGuardada.parcial,
-        );
-
-        if (!mounted) return;
-
-        if (decision == 'continuar') {
-          final listaInvertida = lista.reversed.toList();
-          final materia = await _materiaDesdeSesion(sesionGuardada);
+          turnoSesion = TurnoHelper.nombreTurno(primero.turno);
+          modalidadSesion = TurnoHelper.nombreModalidad(primero.modalidad);
+          plantelSesion = primero.plantel;
 
           if (!mounted) return;
 
-          setState(() {
-            sesion = sesionGuardada;
-            parcial = sesionGuardada.parcial;
-            materiaSeleccionada = materia;
-            ultimoCodigo = ultimo;
-            capturados = lista.length;
-            registrosSesion = listaInvertida;
+          final decision = await dialogoSesion(
+            lista.length,
+            sesionGuardada.materiaNombre,
+            sesionGuardada.parcial,
+          );
 
-            grupoSesion = TurnoHelper.grupoCompleto(
-              semestre: primero.semestre,
-              grupo: primero.grupo,
-            );
+          if (!mounted) return;
 
-            turnoSesion = TurnoHelper.nombreTurno(primero.turno);
-            modalidadSesion = TurnoHelper.nombreModalidad(primero.modalidad);
-            plantelSesion = primero.plantel;
-            horaSesion = _obtenerHoraSesion(sesionGuardada.fechaCreacion);
-            materiaSesion = sesionGuardada.materiaNombre;
-            cargando = false;
-          });
+          if (decision == 'continuar') {
+            final listaInvertida = lista.reversed.toList();
+            final materia = await _materiaDesdeSesion(sesionGuardada);
 
-          return;
+            if (!mounted) return;
+
+            setState(() {
+              sesion = sesionGuardada;
+              parcial = sesionGuardada.parcial;
+              materiaSeleccionada = materia;
+              ultimoCodigo = ultimo;
+              capturados = lista.length;
+              registrosSesion = listaInvertida;
+
+              grupoSesion = TurnoHelper.grupoCompleto(
+                semestre: primero.semestre,
+                grupo: primero.grupo,
+              );
+
+              turnoSesion = TurnoHelper.nombreTurno(primero.turno);
+              modalidadSesion = TurnoHelper.nombreModalidad(primero.modalidad);
+              plantelSesion = primero.plantel;
+              horaSesion = _obtenerHoraSesion(sesionGuardada.fechaCreacion);
+              materiaSesion = sesionGuardada.materiaNombre;
+              cargando = false;
+            });
+
+            return;
+          }
         }
       }
     }
@@ -704,7 +710,6 @@ Future<void> initSesion() async {
 }
 
 Future<void> cambiarMateriaSesion() async {
-  if (!AppFeatures.permitirCambiarMateria) return;
   if (sesion == null) return;
 
   final nuevaMateria = await seleccionarMateriaSesion();
@@ -1475,16 +1480,13 @@ Future<void> cambiarMateriaSesion() async {
             const SizedBox(height: 7),
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: AppFeatures.permitirCambiarMateria
-                  ? () async {
-                      final materias =
-                          await LocalStorage.obtenerMateriasDocente();
+              onTap: () async {
+                final materias = await LocalStorage.obtenerMateriasDocente();
 
-                      if (materias.length <= 1) return;
+                if (materias.length <= 1) return;
 
-                      await cambiarMateriaSesion();
-                    }
-                  : null,
+                await cambiarMateriaSesion();
+              },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(
@@ -1786,15 +1788,14 @@ Future<void> cambiarMateriaSesion() async {
             ),
           ),
           actions: [
-            if (AppFeatures.permitirAsistenciaMasiva)
-              IconButton(
-                tooltip: 'Marcar asistencia a todos',
-                icon: const Icon(
-                  Icons.group_add,
-                  color: Color(0xFFE3C076),
-                ),
-                onPressed: marcarAsistenciaATodos,
+            IconButton(
+              tooltip: 'Marcar asistencia a todos',
+              icon: const Icon(
+                Icons.group_add,
+                color: Color(0xFFE3C076),
               ),
+              onPressed: marcarAsistenciaATodos,
+            ),
             IconButton(
               tooltip: modoHorizontalExperimental
                   ? 'Desactivar vista horizontal experimental'

@@ -20,6 +20,11 @@ class RegistroAsistencia {
   final int docenteId;
   final bool sincronizado;
   final String fechaSincronizacion;
+  final int grupoDocenteId;
+
+  /// `matricula` se conserva por compatibilidad. En el nuevo QR este campo
+  /// contiene matrícula (8) o número de aspirante (6).
+  String get identificador => matricula;
 
   RegistroAsistencia({
     required this.idRegistro,
@@ -42,6 +47,7 @@ class RegistroAsistencia {
     this.docenteId = 0,
     this.sincronizado = false,
     this.fechaSincronizacion = '',
+    this.grupoDocenteId = 0,
   });
 
   Map<String, dynamic> toMap() => {
@@ -65,6 +71,7 @@ class RegistroAsistencia {
         'docente_id': docenteId,
         'sincronizado': sincronizado ? 1 : 0,
         'fecha_sincronizacion': fechaSincronizacion,
+        'grupo_docente_id': grupoDocenteId,
       };
 
   factory RegistroAsistencia.fromMap(Map<String, dynamic> map) {
@@ -93,6 +100,9 @@ class RegistroAsistencia {
           : int.tryParse((map['docente_id'] ?? '0').toString()) ?? 0,
       sincronizado: (map['sincronizado'] ?? 0) == 1,
       fechaSincronizacion: (map['fecha_sincronizacion'] ?? '').toString(),
+      grupoDocenteId: map['grupo_docente_id'] is int
+          ? map['grupo_docente_id'] as int
+          : int.tryParse((map['grupo_docente_id'] ?? '0').toString()) ?? 0,
     );
   }
 }

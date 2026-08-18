@@ -7,6 +7,8 @@ class SessionData {
   final int parcial;
   final String materiaClave;
   final String materiaNombre;
+  final int docenteId;
+  final int grupoDocenteId;
 
   SessionData({
     required this.sessionId,
@@ -17,6 +19,8 @@ class SessionData {
     required this.parcial,
     required this.materiaClave,
     required this.materiaNombre,
+    this.docenteId = 0,
+    this.grupoDocenteId = 0,
   });
 
   Map<String, dynamic> toMap() => {
@@ -28,6 +32,8 @@ class SessionData {
         'parcial': parcial,
         'materia_clave': materiaClave,
         'materia_nombre': materiaNombre,
+        'docente_id': docenteId,
+        'grupo_docente_id': grupoDocenteId,
       };
 
   factory SessionData.fromMap(Map<String, dynamic> map) {
@@ -42,6 +48,12 @@ class SessionData {
           : int.tryParse((map['parcial'] ?? '1').toString()) ?? 1,
       materiaClave: (map['materia_clave'] ?? '').toString(),
       materiaNombre: (map['materia_nombre'] ?? '').toString(),
+      docenteId: map['docente_id'] is int
+          ? map['docente_id'] as int
+          : int.tryParse((map['docente_id'] ?? '0').toString()) ?? 0,
+      grupoDocenteId: map['grupo_docente_id'] is int
+          ? map['grupo_docente_id'] as int
+          : int.tryParse((map['grupo_docente_id'] ?? '0').toString()) ?? 0,
     );
   }
 }

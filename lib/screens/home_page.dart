@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../config/app_features.dart';
 import '../services/local_storage.dart';
 import 'configurar_materias_page.dart';
 import 'estadisticas_grupos_page.dart';
@@ -77,7 +76,6 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _mostrarBienvenidaSiCorresponde() {
-    if (!AppFeatures.mostrarBienvenidaAnimada) return;
     if (!widget.mostrarBienvenida) return;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -225,8 +223,7 @@ class _HomePageState extends State<HomePage> {
                 title: const Text('Configurar materias'),
                 onTap: () => Navigator.of(sheetContext).pop('materias'),
               ),
-              if (AppFeatures.permitirCerrarSesion)
-                ListTile(
+              ListTile(
                   leading: const Icon(
                     Icons.logout,
                     color: Color(0xFFD93025),
@@ -461,7 +458,6 @@ class _HomePageState extends State<HomePage> {
               ),
               child: Column(
                 children: [
-                  if (AppFeatures.mostrarNombreDocenteEnInicio) ...[
                     Align(
                       alignment: Alignment.centerLeft,
                       child: Row(
@@ -494,7 +490,6 @@ class _HomePageState extends State<HomePage> {
                       color: Colors.white.withValues(alpha: 0.18),
                     ),
                     const SizedBox(height: 16),
-                  ],
                   const Text(
                     'Sesiones registradas',
                     style: TextStyle(
@@ -538,15 +533,13 @@ class _HomePageState extends State<HomePage> {
               onTap: hayRegistros ? irEstadisticas : null,
             ),
             const SizedBox(height: 12),
-            if (AppFeatures.mostrarSincronizacion) ...[
-              _HomeActionCard(
+            _HomeActionCard(
                 icon: Icons.sync,
                 title: 'Sincronizar',
                 subtitle: 'Función disponible próximamente.',
                 onTap: mostrarSincronizacionNoDisponible,
               ),
-              const SizedBox(height: 12),
-            ],
+            const SizedBox(height: 12),
             _HomeActionCard(
               icon: Icons.delete_forever,
               title: 'Borrar registros',

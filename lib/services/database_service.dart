@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 class DatabaseService {
   static Database? _database;
   static const _dbName = 'asistencia_qr.db';
-  static const _dbVersion = 8;
+  static const _dbVersion = 9;
 
   static Future<Database> get database async {
     if (_database != null) return _database!;
@@ -34,7 +34,9 @@ class DatabaseService {
         fecha_clase TEXT NOT NULL,
         parcial INTEGER NOT NULL,
         materia_clave TEXT NOT NULL,
-        materia_nombre TEXT NOT NULL
+        materia_nombre TEXT NOT NULL,
+        docente_id INTEGER DEFAULT 0,
+        grupo_docente_id INTEGER DEFAULT 0
       )
     ''');
 
@@ -58,6 +60,7 @@ class DatabaseService {
         codigo TEXT NOT NULL,
         parcial INTEGER NOT NULL,
         docente_id INTEGER DEFAULT 0,
+        grupo_docente_id INTEGER DEFAULT 0,
         sincronizado INTEGER DEFAULT 0,
         fecha_sincronizacion TEXT,
         FOREIGN KEY(session_id) REFERENCES sesiones(session_id)
@@ -69,6 +72,7 @@ class DatabaseService {
         curp TEXT PRIMARY KEY,
         nombre TEXT NOT NULL,
         matricula TEXT NOT NULL,
+        identificador TEXT NOT NULL DEFAULT '',
         plantel TEXT NOT NULL,
         semestre TEXT NOT NULL,
         grupo TEXT NOT NULL,
@@ -100,6 +104,53 @@ class DatabaseService {
       plan TEXT NOT NULL
     )
   ''');
+
+
+    await db.execute('''
+      CREATE TABLE grupos_docente (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        docente_id INTEGER NOT NULL,
+        plantel TEXT NOT NULL,
+        modalidad TEXT NOT NULL,
+        turno TEXT NOT NULL,
+        semestre TEXT NOT NULL,
+        grupo TEXT NOT NULL,
+        materia_clave TEXT NOT NULL,
+        materia_nombre TEXT NOT NULL,
+        plan TEXT NOT NULL,
+        activo INTEGER NOT NULL DEFAULT 1,
+        fecha_creacion TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE padron_grupo_materia (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        docente_id INTEGER NOT NULL,
+        grupo_docente_id INTEGER NOT NULL,
+        curp TEXT NOT NULL,
+        activo INTEGER NOT NULL DEFAULT 1,
+        fecha_alta TEXT NOT NULL,
+        fecha_baja TEXT,
+        FOREIGN KEY(grupo_docente_id) REFERENCES grupos_docente(id),
+        FOREIGN KEY(curp) REFERENCES alumnos(curp),
+        UNIQUE(docente_id, grupo_docente_id, curp)
+      )
+    ''');
+
+    await db.execute(
+      'CREATE UNIQUE INDEX idx_grupos_docente_unico '
+      'ON grupos_docente(docente_id, plantel, modalidad, turno, semestre, grupo, materia_clave)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_grupos_docente_docente ON grupos_docente(docente_id, activo)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_padron_grupo ON padron_grupo_materia(docente_id, grupo_docente_id, activo)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_padron_curp ON padron_grupo_materia(curp)',
+    );
 
     await db.execute(
       'CREATE INDEX idx_registros_session_id ON registros(session_id)',
@@ -219,6 +270,75 @@ class DatabaseService {
     if (oldVersion < 8) {
       await db.execute(
         "ALTER TABLE registros ADD COLUMN docente_id INTEGER DEFAULT 0",
+      );
+    }
+
+    if (oldVersion < 9) {
+      await db.execute(
+        "ALTER TABLE sesiones ADD COLUMN docente_id INTEGER DEFAULT 0",
+      );
+      await db.execute(
+        "ALTER TABLE sesiones ADD COLUMN grupo_docente_id INTEGER DEFAULT 0",
+      );
+      await db.execute(
+        "ALTER TABLE registros ADD COLUMN grupo_docente_id INTEGER DEFAULT 0",
+      );
+      await db.execute(
+        "ALTER TABLE alumnos ADD COLUMN identificador TEXT NOT NULL DEFAULT ''",
+      );
+
+      await db.execute(
+        "UPDATE alumnos SET identificador = matricula "
+        "WHERE identificador = '' AND matricula != ''",
+      );
+
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS grupos_docente (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          docente_id INTEGER NOT NULL,
+          plantel TEXT NOT NULL,
+          modalidad TEXT NOT NULL,
+          turno TEXT NOT NULL,
+          semestre TEXT NOT NULL,
+          grupo TEXT NOT NULL,
+          materia_clave TEXT NOT NULL,
+          materia_nombre TEXT NOT NULL,
+          plan TEXT NOT NULL,
+          activo INTEGER NOT NULL DEFAULT 1,
+          fecha_creacion TEXT NOT NULL
+        )
+      ''');
+
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS padron_grupo_materia (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          docente_id INTEGER NOT NULL,
+          grupo_docente_id INTEGER NOT NULL,
+          curp TEXT NOT NULL,
+          activo INTEGER NOT NULL DEFAULT 1,
+          fecha_alta TEXT NOT NULL,
+          fecha_baja TEXT,
+          FOREIGN KEY(grupo_docente_id) REFERENCES grupos_docente(id),
+          FOREIGN KEY(curp) REFERENCES alumnos(curp),
+          UNIQUE(docente_id, grupo_docente_id, curp)
+        )
+      ''');
+
+      await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_grupos_docente_unico '
+        'ON grupos_docente(docente_id, plantel, modalidad, turno, semestre, grupo, materia_clave)',
+      );
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_grupos_docente_docente '
+        'ON grupos_docente(docente_id, activo)',
+      );
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_padron_grupo '
+        'ON padron_grupo_materia(docente_id, grupo_docente_id, activo)',
+      );
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_padron_curp '
+        'ON padron_grupo_materia(curp)',
       );
     }
   }
