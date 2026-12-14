@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="UapLaunchTheme" parent="LaunchTheme">
+        <item name="android:windowBackground">@color/uap_startup_background</item>
+        <item name="android:windowSplashScreenBackground">@color/uap_startup_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/uap_startup_icon</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>

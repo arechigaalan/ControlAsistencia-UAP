@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/materia.dart';
 import '../services/local_storage.dart';
+import '../services/auth_service.dart';
 import '../services/materias_service.dart';
 import '../services/turno_helper.dart';
 import 'detalle_estadisticas_grupo_page.dart';
@@ -17,6 +18,7 @@ class EstadisticasGruposPage extends StatefulWidget {
 class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
   bool cargando = true;
   List<_GrupoResumen> grupos = [];
+  int docenteId = 0;
 
   @override
   void initState() {
@@ -45,8 +47,9 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
   }
 
   Future<void> cargarGrupos() async {
+    docenteId = await AuthService.obtenerDocenteIdInt();
     final resultados = await Future.wait([
-      LocalStorage.obtenerGruposDetectados(),
+      LocalStorage.obtenerGruposDetectados(docenteId: docenteId),
       MateriasService.obtenerCatalogo(),
     ]);
 
@@ -237,6 +240,7 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
 
     try {
       final actualizados = await LocalStorage.actualizarMateriaGrupo(
+        docenteId: docenteId,
         plantel: g.plantel,
         semestre: g.semestre,
         grupo: g.grupo,
@@ -247,7 +251,7 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
         materiaNombreNueva: nuevaMateria.nombre,
       );
 
-      final materiasDocente = await LocalStorage.obtenerMateriasDocente();
+      final materiasDocente = await LocalStorage.obtenerMateriasDocente(docenteId: docenteId);
       final yaSeleccionada = materiasDocente.any(
         (materia) => materia.clave == nuevaMateria.clave,
       );
@@ -256,7 +260,7 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
         await LocalStorage.guardarMateriasDocente([
           ...materiasDocente,
           nuevaMateria,
-        ]);
+        ], docenteId: docenteId);
       }
 
       if (!mounted) return;
@@ -293,40 +297,46 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
   Future<void> eliminarGrupo(_GrupoResumen g) async {
     final confirmar = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Eliminar grupo'),
-        content: Text(
-          'Se eliminarán todos los registros del grupo:\n\n'
-          '${g.plantel} - ${g.semestre}° ${g.grupo} - ${g.materiaNombre}\n\n'
-          'Esta acción no se puede deshacer.',
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        actions: [
-          OverflowBar(
-            spacing: 10,
-            overflowSpacing: 10,
-            alignment: MainAxisAlignment.end,
-            children: [
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                style: _secondaryDialogButtonStyle(),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                style: _primaryDialogButtonStyle(),
-                child: const Text('Eliminar'),
-              ),
-            ],
-          ),
-        ],
-      ),
+      barrierDismissible: false,
+      builder: (ctx) {
+        bool habilitado = false;
+        return StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Text('Eliminar grupo'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Se eliminarán todos los registros del grupo:\n\n'
+                '${g.plantel} · ${g.semestre}° ${g.grupo} · ${g.materiaNombre}\n\n'
+                'Esta acción no se puede deshacer. Escribe ELIMINAR para continuar.'),
+            const SizedBox(height: 14),
+            TextField(
+              textCapitalization: TextCapitalization.characters,
+              autocorrect: false,
+              onChanged: (value) => setDialogState(() {
+                habilitado = value.trim().toUpperCase() == 'ELIMINAR';
+              }),
+              decoration: const InputDecoration(labelText: 'Confirmación', border: OutlineInputBorder()),
+            ),
+          ]),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+          actions: [Row(children: [
+            Expanded(child: FilledButton(onPressed: () => Navigator.pop(ctx, false),
+              style: _secondaryDialogButtonStyle().copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 48)), padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
+              child: const Text('Cancelar', textAlign: TextAlign.center))),
+            const SizedBox(width: 10),
+            Expanded(child: FilledButton(onPressed: habilitado ? () => Navigator.pop(ctx, true) : null,
+              style: _primaryDialogButtonStyle().copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 48)), padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
+              child: const Text('Eliminar', textAlign: TextAlign.center))),
+          ])],
+        ));
+      },
     );
 
-    if (confirmar != true) return;
+    if (!mounted || confirmar != true) return;
 
     await LocalStorage.eliminarGrupoMateria(
+      docenteId: docenteId,
       plantel: g.plantel,
       semestre: g.semestre,
       grupo: g.grupo,
@@ -379,6 +389,7 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
                   context,
                   MaterialPageRoute(
                     builder: (_) => DetalleEstadisticasGrupoPage(
+              docenteId: docenteId,
                       plantel: g.plantel,
                       semestre: g.semestre,
                       grupo: g.grupo,

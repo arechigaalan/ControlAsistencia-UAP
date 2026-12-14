@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/materia.dart';
 import '../services/local_storage.dart';
+import '../services/auth_service.dart';
 import '../services/materias_service.dart';
 
 class ConfigurarMateriasPage extends StatefulWidget {
@@ -18,6 +19,7 @@ class _ConfigurarMateriasPageState extends State<ConfigurarMateriasPage> {
   Set<String> clavesSeleccionadas = {};
   String busqueda = '';
   bool cargando = true;
+  int docenteId = 0;
 
   @override
   void initState() {
@@ -26,8 +28,9 @@ class _ConfigurarMateriasPageState extends State<ConfigurarMateriasPage> {
   }
 
   Future<void> cargar() async {
+    docenteId = await AuthService.obtenerDocenteIdInt();
     final materias = await MateriasService.obtenerCatalogo();
-    final seleccionadas = await LocalStorage.obtenerMateriasDocente();
+    final seleccionadas = await LocalStorage.obtenerMateriasDocente(docenteId: docenteId);
 
     if (!mounted) return;
 
@@ -68,7 +71,7 @@ class _ConfigurarMateriasPageState extends State<ConfigurarMateriasPage> {
         .where((m) => clavesSeleccionadas.contains(m.clave))
         .toList();
 
-    await LocalStorage.guardarMateriasDocente(seleccionadas);
+    await LocalStorage.guardarMateriasDocente(seleccionadas, docenteId: docenteId);
 
     if (!mounted) return;
 

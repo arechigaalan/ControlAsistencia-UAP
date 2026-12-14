@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="uap_startup_background">#01152E</color>
+    <style name="UapLaunchTheme" parent="LaunchTheme">
+        <item name="android:windowBackground">@drawable/uap_startup_legacy</item>
+    </style>
+    <style name="UapNormalTheme" parent="NormalTheme">
+        <item name="android:windowBackground">@color/uap_startup_background</item>
+    </style>
+</resources>

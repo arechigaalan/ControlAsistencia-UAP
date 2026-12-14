@@ -7,6 +7,7 @@ import '../services/turno_helper.dart';
 import 'reporte_pdf_preview_page.dart';
 
 class DetalleEstadisticasGrupoPage extends StatefulWidget {
+  final int docenteId;
   final String plantel;
   final String semestre;
   final String grupo;
@@ -17,6 +18,7 @@ class DetalleEstadisticasGrupoPage extends StatefulWidget {
 
   const DetalleEstadisticasGrupoPage({
     super.key,
+    required this.docenteId,
     required this.plantel,
     required this.semestre,
     required this.grupo,
@@ -53,6 +55,7 @@ class _DetalleEstadisticasGrupoPageState
 
   Future<void> cargarParciales() async {
     final disponibles = await LocalStorage.obtenerParcialesPorGrupoMateria(
+      docenteId: widget.docenteId,
       plantel: widget.plantel,
       semestre: widget.semestre,
       grupo: widget.grupo,
@@ -78,6 +81,7 @@ class _DetalleEstadisticasGrupoPageState
     });
 
     final alumnosRaw = await LocalStorage.obtenerAlumnosPorGrupo(
+      docenteId: widget.docenteId,
       plantel: widget.plantel,
       semestre: widget.semestre,
       grupo: widget.grupo,
@@ -87,6 +91,7 @@ class _DetalleEstadisticasGrupoPageState
     );
 
     final sesiones = await LocalStorage.contarSesionesPorGrupoYParcial(
+      docenteId: widget.docenteId,
       plantel: widget.plantel,
       semestre: widget.semestre,
       grupo: widget.grupo,
@@ -97,6 +102,7 @@ class _DetalleEstadisticasGrupoPageState
     );
 
     final conteo = await LocalStorage.obtenerConteoPorAlumno(
+      docenteId: widget.docenteId,
       plantel: widget.plantel,
       semestre: widget.semestre,
       grupo: widget.grupo,

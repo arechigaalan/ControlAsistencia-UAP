@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/local_storage.dart';
-import 'configurar_materias_page.dart';
+import '../services/grupo_academico_catalogo.dart';
+import 'configurar_grupos_page.dart';
 import 'estadisticas_grupos_page.dart';
 import 'scanner_page.dart';
 import 'ver_asistencias_page.dart';
@@ -24,6 +25,9 @@ class _HomePageState extends State<HomePage> {
   int totalRegistros = 0;
   bool revisadoConfig = false;
   String primerNombreDocente = '';
+  int docenteId = 0;
+  bool _borrandoDatos = false;
+  bool _hayDatosParaBorrar = false;
 
   @override
   void initState() {
@@ -32,13 +36,86 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> iniciar() async {
+    docenteId = await AuthService.obtenerDocenteIdInt();
     await cargarNombreDocente();
-    await verificarConfiguracion();
     await cargarResumen();
+    if (!mounted) return;
+    await _mostrarBienvenidaSiCorresponde();
+    if (!mounted) return;
+    await _recuperarRegistrosHistoricos();
+    if (!mounted) return;
+    await cargarResumen();
+    if (mounted) setState(() => revisadoConfig = true);
+  }
+
+  Future<void> _recuperarRegistrosHistoricos() async {
+    if (docenteId <= 0) return;
+
+    // Primero solo se reparan asociaciones inequívocas: si dentro de una
+    // sesión existe un único docente conocido, sus registros con id 0
+    // pertenecen a esa misma sesión y pueden recuperarse sin preguntar.
+    await LocalStorage.repararRegistrosLegadoPorSesion();
+
+    final pendientes = await LocalStorage.contarRegistrosSinDocente();
+    if (pendientes == 0 || !mounted) return;
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+        ),
+        title: const Text('Recuperar asistencias anteriores'),
+        content: Text(
+          'Se encontraron $pendientes registros de asistencia creados por una '
+          'versión anterior que no guardó el identificador del docente.\n\n'
+          'Si estos registros pertenecen a tu cuenta, podemos asociarlos ahora '
+          'sin borrar ni modificar la información de asistencia.\n\n'
+          '¿Deseas asociarlos a este usuario?',
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF01152E),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Ahora no'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE3C076),
+              foregroundColor: const Color(0xFF01152E),
+            ),
+            child: const Text('Sí, recuperar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar != true) return;
+
+    final recuperados = await LocalStorage.asignarRegistrosSinDocente(
+      docenteId: docenteId,
+    );
 
     if (!mounted) return;
 
-    _mostrarBienvenidaSiCorresponde();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            recuperados == 1
+                ? 'Se recuperó 1 registro de asistencia.'
+                : 'Se recuperaron $recuperados registros de asistencia.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   Future<void> cargarNombreDocente() async {
@@ -75,13 +152,11 @@ class _HomePageState extends State<HomePage> {
     return '${limpio[0].toUpperCase()}${limpio.substring(1)}';
   }
 
-  void _mostrarBienvenidaSiCorresponde() {
+  Future<void> _mostrarBienvenidaSiCorresponde() async {
     if (!widget.mostrarBienvenida) return;
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-
-      showGeneralDialog<void>(
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await showGeneralDialog<void>(
         context: context,
         barrierDismissible: false,
         barrierLabel: 'Bienvenida',
@@ -111,35 +186,35 @@ class _HomePageState extends State<HomePage> {
           );
         },
       );
-    });
-  }
-
-  Future<void> verificarConfiguracion() async {
-    final materiasConfiguradas = await LocalStorage.materiasDocenteConfiguradas();
-    if (!materiasConfiguradas && mounted) {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const ConfigurarMateriasPage(obligatorio: true),
-        ),
-      );
-    }
-
-    revisadoConfig = true;
   }
 
   Future<void> cargarResumen() async {
-    final sesiones = await LocalStorage.contarSesiones();
-    final registros = await LocalStorage.contarRegistros();
+    final sesiones = await LocalStorage.contarSesiones(docenteId: docenteId);
+    final registros = await LocalStorage.contarRegistros(docenteId: docenteId);
+    final hayDatos = await LocalStorage.tieneDatosParaBorrar(docenteId: docenteId);
     if (!mounted) return;
     setState(() {
       totalSesiones = sesiones;
       totalRegistros = registros;
+      _hayDatosParaBorrar = hayDatos;
     });
   }
 
+  Future<bool> _tieneGruposValidos() async {
+    final grupos = await LocalStorage.obtenerGruposDocente(docenteId);
+    return grupos.any((g) => GrupoAcademicoCatalogo.turnos(g.plantel, g.modalidad).contains(g.turno));
+  }
+
   Future<void> irAsistencia() async {
-    if (!revisadoConfig) return;
+    if (!revisadoConfig || docenteId <= 0 || _borrandoDatos) return;
+    if (!await _tieneGruposValidos()) {
+      if (!mounted) return;
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => const ConfigurarGruposPage()));
+      if (!mounted) return;
+      await cargarResumen();
+      if (!mounted || !await _tieneGruposValidos()) return;
+    }
+    if (!mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -151,6 +226,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> irVerAsistencias() async {
+    if (!revisadoConfig || _borrandoDatos) return;
     await Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const VerAsistenciasPage()),
@@ -159,6 +235,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> irEstadisticas() async {
+    if (!revisadoConfig || _borrandoDatos) return;
     await Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const EstadisticasGruposPage()),
@@ -186,6 +263,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> abrirConfiguracion() async {
+    if (!revisadoConfig || _borrandoDatos) return;
     final opcion = await showModalBottomSheet<String>(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -220,8 +298,8 @@ class _HomePageState extends State<HomePage> {
                   Icons.menu_book,
                   color: Color(0xFF01152E),
                 ),
-                title: const Text('Configurar materias'),
-                onTap: () => Navigator.of(sheetContext).pop('materias'),
+                title: const Text('Mis grupos'),
+                onTap: () => Navigator.of(sheetContext).pop('grupos'),
               ),
               ListTile(
                   leading: const Icon(
@@ -239,10 +317,10 @@ class _HomePageState extends State<HomePage> {
 
     if (!mounted || opcion == null) return;
 
-    if (opcion == 'materias') {
+    if (opcion == 'grupos') {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => const ConfigurarMateriasPage(),
+          builder: (_) => const ConfigurarGruposPage(),
         ),
       );
 
@@ -309,19 +387,14 @@ class _HomePageState extends State<HomePage> {
 
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(
-        builder: (_) => const AuthGate(),
+        builder: (_) => const AuthGate(mostrarAnimacionInicial: false),
       ),
       (route) => false,
     );
   }
 
   Future<void> borrarRegistros() async {
-    if (totalRegistros == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No hay registros para eliminar')),
-      );
-      return;
-    }
+    if (!revisadoConfig || docenteId <= 0 || _borrandoDatos || !_hayDatosParaBorrar) return;
     String textoConfirmacion = '';
     bool habilitarBoton = false;
     final confirmacion = await showDialog<bool>(
@@ -349,7 +422,7 @@ class _HomePageState extends State<HomePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Se eliminarán TODOS los registros guardados.\n'
+                      'Se eliminarán todas tus asistencias, sesiones de clase, grupos y padrones. Tu sesión de acceso permanecerá abierta.\n'
                       'Esta acción no se puede deshacer.\n\n'
                       'Escribe ELIMINAR para continuar.',
                       style: TextStyle(color: Color(0xFF5B6573), fontSize: 15),
@@ -381,8 +454,8 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
               actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-              actions: [
-                FilledButton(
+              actions: [Row(children: [
+                Expanded(child: FilledButton(
                   onPressed: () => Navigator.of(dialogContext).pop(false),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF01152E),
@@ -390,11 +463,13 @@ class _HomePageState extends State<HomePage> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    minimumSize: const Size(110, 48),
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
                   ),
-                  child: const Text('Cancelar'),
-                ),
-                FilledButton(
+                  child: const Text('Cancelar', textAlign: TextAlign.center),
+                )),
+                const SizedBox(width: 10),
+                Expanded(child: FilledButton(
                   onPressed: habilitarBoton
                       ? () => Navigator.of(dialogContext).pop(true)
                       : null,
@@ -404,23 +479,42 @@ class _HomePageState extends State<HomePage> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    minimumSize: const Size(110, 48),
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
                   ),
-                  child: const Text('Eliminar'),
-                ),
-              ],
+                  child: const Text('Eliminar', textAlign: TextAlign.center),
+                )),
+              ])],
             );
           },
         );
       },
     );
-    if (confirmacion != true) return;
-    await LocalStorage.borrarTodosLosRegistros();
-    await cargarResumen();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Todos los registros fueron eliminados')),
-    );
+    if (!mounted || confirmacion != true || _borrandoDatos) return;
+    setState(() => _borrandoDatos = true);
+    try {
+      if (await AuthService.obtenerDocenteIdInt() != docenteId) {
+        throw StateError('La sesión cambió');
+      }
+      await LocalStorage.borrarTodosLosRegistros(docenteId: docenteId);
+      await cargarResumen();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Se eliminaron tus datos académicos')),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No fue posible completar el borrado'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _borrandoDatos = false);
+      }
+    }
   }
 
   @override
@@ -543,8 +637,9 @@ class _HomePageState extends State<HomePage> {
             _HomeActionCard(
               icon: Icons.delete_forever,
               title: 'Borrar registros',
-              subtitle: 'Eliminar todas las asistencias guardadas.',
-              onTap: hayRegistros ? borrarRegistros : null,
+              subtitle: 'Eliminar asistencias, sesiones y grupos configurados.',
+              onTap: revisadoConfig && !_borrandoDatos && _hayDatosParaBorrar
+                  ? borrarRegistros : null,
               danger: true,
             ),
           ],

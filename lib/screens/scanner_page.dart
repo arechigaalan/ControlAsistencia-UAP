@@ -6,9 +6,13 @@ import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../models/materia.dart';
+import '../models/grupo_docente.dart';
+import '../services/grupo_academico_catalogo.dart';
 import '../models/registro_asistencia.dart';
 import '../models/session_data.dart';
 import '../services/local_storage.dart';
+import '../services/auth_service.dart';
+import '../services/qr_identidad.dart';
 import '../services/sonido_service.dart';
 import '../services/turno_helper.dart';
 import '../services/utils_fechas.dart';
@@ -34,9 +38,11 @@ class _ScannerPageState extends State<ScannerPage> {
   bool cargando = true;
   bool mostrandoGuardado = false;
   bool modoHorizontalExperimental = false;
+  int docenteId = 0;
 
   int? parcial;
   Materia? materiaSeleccionada;
+  GrupoDocente? grupoSeleccionado;
 
   int capturados = 0;
   String ultimoCodigo = '';
@@ -56,9 +62,10 @@ class _ScannerPageState extends State<ScannerPage> {
   Timer? overlayTimer;
   Timer? cooldown;
   bool puedeEscanear = true;
-  bool esperandoSiguienteEscaneo = false;
+  bool procesandoEscaneo = false;
+  bool operacionManual = false;
 
-  static const Duration tiempoCooldownEscaneo = Duration(milliseconds: 2500);
+  static const Duration tiempoCooldownEscaneo = Duration(milliseconds: 1200);
 
   Color bordeFeedbackColor = Colors.transparent;
 
@@ -97,6 +104,16 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   Future<void> marcarAsistenciaATodos() async {
+    if (procesandoEscaneo || operacionManual) return;
+    operacionManual = true;
+    try {
+      await _marcarAsistenciaATodosInterno();
+    } finally {
+      operacionManual = false;
+    }
+  }
+
+  Future<void> _marcarAsistenciaATodosInterno() async {
   if (sesion == null || parcial == null) return;
 
   String plantelReferencia;
@@ -105,7 +122,14 @@ class _ScannerPageState extends State<ScannerPage> {
   String turnoReferencia;
   String modalidadReferencia;
 
-  if (registrosSesion.isNotEmpty) {
+  final asignacion = grupoSeleccionado;
+  if (asignacion != null) {
+    plantelReferencia = _plantelDeGrupo(asignacion);
+    semestreReferencia = asignacion.semestre;
+    grupoReferencia = asignacion.grupo;
+    turnoReferencia = _turnoDeGrupo(asignacion);
+    modalidadReferencia = _modalidadDeGrupo(asignacion);
+  } else if (registrosSesion.isNotEmpty) {
     final referencia = registrosSesion.first;
 
     plantelReferencia = referencia.plantel;
@@ -136,11 +160,13 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   final alumnos = await LocalStorage.obtenerAlumnosBasePorGrupo(
+    docenteId: docenteId,
     plantel: plantelReferencia,
     semestre: semestreReferencia,
     grupo: grupoReferencia,
     turno: turnoReferencia,
     modalidad: modalidadReferencia,
+    materiaClave: asignacion?.materiaClave,
   );
 
   if (!mounted) return;
@@ -158,7 +184,7 @@ class _ScannerPageState extends State<ScannerPage> {
 
   final pendientes = alumnos.where((a) {
     final curp = (a['curp'] ?? '').toString();
-    return curp.isNotEmpty && !registrados.contains(curp);
+    return curp.isNotEmpty && registrados.add(curp);
   }).toList();
 
   if (pendientes.isEmpty) {
@@ -233,6 +259,8 @@ class _ScannerPageState extends State<ScannerPage> {
       fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
       codigo: 'ASISTENCIA_MANUAL_TODOS',
       parcial: parcial!,
+      docenteId: docenteId,
+      grupoDocenteId: sesion?.grupoDocenteId ?? 0,
     );
 
     await LocalStorage.guardarRegistro(registro);
@@ -241,6 +269,7 @@ class _ScannerPageState extends State<ScannerPage> {
 
   final actualizados = await LocalStorage.obtenerRegistrosPorSesion(
     sesion!.sessionId,
+    docenteId: docenteId,
   );
 
   if (!mounted) return;
@@ -346,8 +375,88 @@ class _ScannerPageState extends State<ScannerPage> {
     );
   }
 
+  bool _grupoValido(GrupoDocente g) => g.id != null &&
+      GrupoAcademicoCatalogo.turnos(g.plantel, g.modalidad).contains(g.turno);
+
+  Materia _materiaDeGrupo(GrupoDocente g) => Materia(
+    clave: g.materiaClave, nombre: g.materiaNombre, semestre: g.semestre, plan: g.plan,
+  );
+
+  String _plantelDeGrupo(GrupoDocente g) => 'Plantel ${g.plantel}';
+  String _turnoDeGrupo(GrupoDocente g) =>
+      g.turno == 'Matutino' ? '1' : g.turno == 'Vespertino' ? '2' : '4';
+  String _modalidadDeGrupo(GrupoDocente g) =>
+      g.modalidad == GrupoAcademicoCatalogo.escolarizado ? 'E' : 'S';
+
+  bool _mismaAsignacionAcademica(GrupoDocente a, GrupoDocente b) =>
+      a.plantel == b.plantel && a.semestre == b.semestre && a.grupo == b.grupo &&
+      a.turno == b.turno && a.modalidad == b.modalidad;
+
+  void _mostrarContextoGrupo(GrupoDocente g) {
+    grupoSesion = '${g.semestre}° ${g.grupo}';
+    plantelSesion = _plantelDeGrupo(g);
+    turnoSesion = g.turno;
+    modalidadSesion = g.modalidad;
+  }
+
+  Future<GrupoDocente?> seleccionarGrupoSesion(List<GrupoDocente> grupos, {bool cambiarMateria = false}) async {
+    if (!mounted || grupos.isEmpty) return null;
+    return showModalBottomSheet<GrupoDocente>(
+      context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => FractionallySizedBox(heightFactor: 0.82,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 14), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(cambiarMateria ? 'Cambiar materia' : '¿A qué grupo pasarás asistencia?',
+                style: const TextStyle(fontSize: 20, color: Color(0xFF01152E), fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              Text(cambiarMateria ? 'Selecciona otra materia del mismo grupo.' : 'Elige la asignación que corresponde a esta clase.',
+                style: const TextStyle(color: Color(0xFF5B6573), fontSize: 14)),
+            ],
+          )),
+          Expanded(child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+            itemCount: grupos.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (_, i) {
+              final g = grupos[i];
+              return Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: Color(0xFFE1E5EB))),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => Navigator.of(ctx).pop(g),
+                  child: Padding(padding: const EdgeInsets.all(14), child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center, children: [
+                      Container(width: 62, height: 56, alignment: Alignment.center,
+                        decoration: BoxDecoration(color: const Color(0xFF01152E), borderRadius: BorderRadius.circular(12)),
+                        child: Padding(padding: const EdgeInsets.all(5), child: FittedBox(fit: BoxFit.scaleDown,
+                          child: Text('${g.semestre}° ${g.grupo}', style: const TextStyle(color: Color(0xFFE3C076), fontSize: 18, fontWeight: FontWeight.bold)))),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Plantel ${g.plantel}', style: const TextStyle(color: Color(0xFF01152E), fontWeight: FontWeight.w800, fontSize: 15)),
+                        const SizedBox(height: 4),
+                        Text(g.materiaNombre, style: const TextStyle(color: Color(0xFF01152E), fontWeight: FontWeight.w600, fontSize: 14)),
+                        const SizedBox(height: 4),
+                        Text('${g.turno} · ${g.modalidad}', style: const TextStyle(color: Color(0xFF5B6573), fontSize: 12)),
+                      ])),
+                      const Icon(Icons.chevron_right, color: Color(0xFF5B6573)),
+                    ],
+                  )),
+                ),
+              );
+            },
+          )),
+        ]),
+      ),
+    );
+  }
+
   Future<Materia?> _materiaDesdeSesion(SessionData sesionActual) async {
-    final materias = await LocalStorage.obtenerMateriasDocente();
+    final materias = await LocalStorage.obtenerMateriasParaEscaner(docenteId);
 
     for (final materia in materias) {
       if (materia.clave == sesionActual.materiaClave) {
@@ -364,14 +473,14 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   Future<Materia?> seleccionarMateriaSesion() async {
-    final materias = await LocalStorage.obtenerMateriasDocente();
+    final materias = await LocalStorage.obtenerMateriasParaEscaner(docenteId);
 
     if (!mounted) return null;
 
     if (materias.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Primero configura las materias que impartes'),
+          content: Text('Primero configura tus grupos'),
         ),
       );
       Navigator.of(context).pop();
@@ -559,7 +668,7 @@ Future<void> _crearNuevaSesion() async {
   );
 
   await LocalStorage.guardarSesion(nueva);
-  await LocalStorage.guardarUltimoCodigo('');
+  await LocalStorage.guardarUltimoCodigo('', docenteId: docenteId);
 
   if (!mounted) return;
 
@@ -568,10 +677,7 @@ Future<void> _crearNuevaSesion() async {
     ultimoCodigo = '';
     capturados = 0;
     registrosSesion = [];
-    grupoSesion = '';
-    turnoSesion = '';
-    modalidadSesion = '';
-    plantelSesion = '';
+    _mostrarContextoGrupo(grupoSeleccionado!);
     horaSesion = _obtenerHoraSesion(nueva.fechaCreacion);
     materiaSesion = nueva.materiaNombre;
     cargando = false;
@@ -580,17 +686,33 @@ Future<void> _crearNuevaSesion() async {
 
 Future<void> initSesion() async {
   try {
-    final sesionGuardada = await LocalStorage.obtenerSesion();
+    docenteId = await AuthService.obtenerDocenteIdInt();
+    if (docenteId <= 0) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    final gruposDocente = (await LocalStorage.obtenerGruposDocente(docenteId)).where(_grupoValido).toList();
+    final sesionGuardada = await LocalStorage.obtenerSesion(docenteId: docenteId);
+    GrupoDocente? grupoAnterior;
+    if (sesionGuardada != null && sesionGuardada.grupoDocenteId > 0) {
+      for (final g in gruposDocente) {
+        if (g.id == sesionGuardada.grupoDocenteId && g.materiaClave == sesionGuardada.materiaClave) {
+          grupoAnterior = g;
+          break;
+        }
+      }
+    }
 
     if (sesionGuardada != null) {
       final lista = await LocalStorage.obtenerRegistrosPorSesion(
         sesionGuardada.sessionId,
+        docenteId: docenteId,
       );
 
       // Si la sesión existe pero no tiene registros, se elimina y no se pregunta.
       if (lista.isEmpty) {
         await LocalStorage.eliminarSesionPorId(sesionGuardada.sessionId);
-        await LocalStorage.guardarUltimoCodigo('');
+        await LocalStorage.guardarUltimoCodigo('', docenteId: docenteId);
       } else {
         final fechaActual = UtilsFechas.fechaClase(widget.fechaClase);
         final esMismoDia = sesionGuardada.fechaClase == fechaActual;
@@ -598,8 +720,9 @@ Future<void> initSesion() async {
         // Solo se ofrece continuar una sesión si pertenece al mismo día.
         // Si es de un día anterior, se conserva en el historial y se crea
         // directamente una sesión nueva.
-        if (esMismoDia) {
-          final ultimo = await LocalStorage.obtenerUltimoCodigo();
+        if (esMismoDia && grupoAnterior != null) {
+          final grupoContinuacion = grupoAnterior;
+          final ultimo = await LocalStorage.obtenerUltimoCodigo(docenteId: docenteId);
           final primero = lista.first;
 
           grupoSesion = TurnoHelper.grupoCompleto(
@@ -613,11 +736,7 @@ Future<void> initSesion() async {
 
           if (!mounted) return;
 
-          final decision = await dialogoSesion(
-            lista.length,
-            sesionGuardada.materiaNombre,
-            sesionGuardada.parcial,
-          );
+          final decision = await dialogoSesion(grupoContinuacion);
 
           if (!mounted) return;
 
@@ -629,6 +748,7 @@ Future<void> initSesion() async {
 
             setState(() {
               sesion = sesionGuardada;
+              grupoSeleccionado = grupoContinuacion;
               parcial = sesionGuardada.parcial;
               materiaSeleccionada = materia;
               ultimoCodigo = ultimo;
@@ -645,6 +765,7 @@ Future<void> initSesion() async {
               plantelSesion = primero.plantel;
               horaSesion = _obtenerHoraSesion(sesionGuardada.fechaCreacion);
               materiaSesion = sesionGuardada.materiaNombre;
+              _mostrarContextoGrupo(grupoContinuacion);
               cargando = false;
             });
 
@@ -654,38 +775,26 @@ Future<void> initSesion() async {
       }
     }
 
-    final materiasDocente = await LocalStorage.obtenerMateriasDocente();
-
-    if (materiasDocente.isEmpty) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Primero configura las materias que impartes'),
-        ),
-      );
-
+    if (!mounted) return;
+    if (gruposDocente.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Configura al menos un grupo con un turno válido en Mis grupos.'),
+      ));
       Navigator.of(context).pop();
       return;
     }
-
-    if (materiasDocente.length == 1) {
-      final materia = materiasDocente.first;
-
-      materiaSeleccionada = materia;
-      materiaSesion = materia.nombre;
-    } else {
-      final materia = await seleccionarMateriaSesion();
-
-      if (materia == null) {
-        if (!mounted) return;
-        Navigator.of(context).pop();
-        return;
-      }
-
-      materiaSeleccionada = materia;
-      materiaSesion = materia.nombre;
+    // Una sola asignación puede seleccionarse automáticamente; dos grupos
+    // de la misma materia siempre se muestran como opciones independientes.
+    final elegido = gruposDocente.length == 1 ? gruposDocente.first
+        : await seleccionarGrupoSesion(gruposDocente);
+    if (!mounted) return;
+    if (elegido == null) {
+      Navigator.of(context).pop();
+      return;
     }
+    grupoSeleccionado = elegido;
+    materiaSeleccionada = _materiaDeGrupo(elegido);
+    materiaSesion = elegido.materiaNombre;
 
     final parcialElegido = await seleccionarParcialSesion();
 
@@ -710,13 +819,38 @@ Future<void> initSesion() async {
 }
 
 Future<void> cambiarMateriaSesion() async {
+    if (procesandoEscaneo || operacionManual) return;
+    operacionManual = true;
+    try {
+      await _cambiarMateriaSesionInterno();
+    } finally {
+      operacionManual = false;
+    }
+  }
+
+  Future<void> _cambiarMateriaSesionInterno() async {
   if (sesion == null) return;
 
-  final nuevaMateria = await seleccionarMateriaSesion();
+  GrupoDocente? nuevoGrupo;
+  Materia? nuevaMateria;
+  final actual = grupoSeleccionado;
+  if (actual != null) {
+    final opciones = (await LocalStorage.obtenerGruposDocente(docenteId))
+        .where((g) => _grupoValido(g) && _mismaAsignacionAcademica(g, actual) && g.id != actual.id).toList();
+    if (!mounted) return;
+    if (opciones.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No tienes otra materia configurada para este grupo.')));
+      return;
+    }
+    nuevoGrupo = await seleccionarGrupoSesion(opciones, cambiarMateria: true);
+    if (nuevoGrupo != null) nuevaMateria = _materiaDeGrupo(nuevoGrupo);
+  } else {
+    nuevaMateria = await seleccionarMateriaSesion();
+  }
+  final materiaElegida = nuevaMateria;
+  if (materiaElegida == null) return;
 
-  if (nuevaMateria == null) return;
-
-  if (nuevaMateria.clave == sesion!.materiaClave) return;
+  if (materiaElegida.clave == sesion!.materiaClave) return;
 
   if (!mounted) return;
 
@@ -767,36 +901,52 @@ Future<void> cambiarMateriaSesion() async {
     tipoRegistro: sesionActual.tipoRegistro,
     fechaClase: sesionActual.fechaClase,
     parcial: sesionActual.parcial,
-    materiaClave: nuevaMateria.clave,
-    materiaNombre: nuevaMateria.nombre,
+    materiaClave: materiaElegida.clave,
+    materiaNombre: materiaElegida.nombre,
+    docenteId: docenteId,
+    grupoDocenteId: nuevoGrupo?.id ?? sesionActual.grupoDocenteId,
   );
 
   await LocalStorage.actualizarMateriaSesionYRegistros(
     sessionId: sesionActual.sessionId,
-    materiaClave: nuevaMateria.clave,
-    materiaNombre: nuevaMateria.nombre,
+    materiaClave: materiaElegida.clave,
+    materiaNombre: materiaElegida.nombre,
+    docenteId: docenteId,
+    grupoDocenteId: sesionActualizada.grupoDocenteId,
   );
 
   final registrosActualizados = await LocalStorage.obtenerRegistrosPorSesion(
     sesionActual.sessionId,
+    docenteId: docenteId,
   );
 
   if (!mounted) return;
 
   setState(() {
     sesion = sesionActualizada;
-    materiaSeleccionada = nuevaMateria;
-    materiaSesion = nuevaMateria.nombre;
+    if (nuevoGrupo != null) grupoSeleccionado = nuevoGrupo;
+    materiaSeleccionada = materiaElegida;
+    materiaSesion = materiaElegida.nombre;
     registrosSesion = registrosActualizados.reversed.toList();
     capturados = registrosSesion.length;
   });
 
   ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text('Materia cambiada a ${nuevaMateria.nombre}')),
+    SnackBar(content: Text('Materia cambiada a ${materiaElegida.nombre}')),
   );
 }
 
   Future<void> cambiarParcialSesion() async {
+    if (procesandoEscaneo || operacionManual) return;
+    operacionManual = true;
+    try {
+      await _cambiarParcialSesionInterno();
+    } finally {
+      operacionManual = false;
+    }
+  }
+
+  Future<void> _cambiarParcialSesionInterno() async {
     if (sesion == null) return;
 
     materiaSeleccionada ??= await _materiaDesdeSesion(sesion!);
@@ -856,6 +1006,8 @@ Future<void> cambiarMateriaSesion() async {
       parcial: nuevoParcial,
       materiaClave: sesionActual.materiaClave,
       materiaNombre: sesionActual.materiaNombre,
+      docenteId: docenteId,
+      grupoDocenteId: sesionActual.grupoDocenteId,
     );
 
     await LocalStorage.actualizarParcialSesionYRegistros(
@@ -865,6 +1017,7 @@ Future<void> cambiarMateriaSesion() async {
 
     final registrosActualizados = await LocalStorage.obtenerRegistrosPorSesion(
       sesionActual.sessionId,
+      docenteId: docenteId,
     );
 
     if (!mounted) return;
@@ -881,49 +1034,92 @@ Future<void> cambiarMateriaSesion() async {
     );
   }
 
-  Future<String?> dialogoSesion(
-    int count,
-    String materiaNombre,
-    int parcialSesion,
-  ) {
+  Future<String?> dialogoSesion(GrupoDocente grupo) {
+    const azul = Color(0xFF01152E);
+    const dorado = Color(0xFFE3C076);
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
         title: const Text(
-          'Sesión anterior',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF01152E),
-          ),
+          '¿Continuar sesión?',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontWeight: FontWeight.bold, color: azul, fontSize: 21),
         ),
-        content: Text(
-          grupoSesion.isNotEmpty
-              ? 'Existe una sesión activa de:\n'
-                    '$grupoSesion | $turnoSesion\n'
-                    'Materia: $materiaNombre\n'
-                    'Parcial: $parcialSesion\n\n'
-                    'Alumnos registrados: $count\n\n'
-                    '¿Deseas continuar o crear una nueva?'
-              : 'Existe una sesión activa.\n'
-                    'Materia: $materiaNombre\n'
-                    'Parcial: $parcialSesion\n'
-                    'Alumnos registrados: $count\n\n'
-                    '¿Deseas continuar o crear una nueva?',
-          style: const TextStyle(color: Color(0xFF5B6573), fontSize: 15),
+        contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+              decoration: BoxDecoration(
+                color: azul,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.groups_rounded, color: dorado, size: 30),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${grupo.semestre}° ${grupo.grupo}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: dorado, fontSize: 30, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    grupo.materiaNombre,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Plantel ${grupo.plantel} · ${grupo.turno}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop('continuar'),
-            style: _secondaryDialogButtonStyle(),
-            child: const Text('Continuar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop('nueva'),
-            style: _primaryDialogButtonStyle(),
-            child: const Text('Nueva'),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop('nueva'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: azul,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+                  ),
+                  child: const Text('Nueva sesión', textAlign: TextAlign.center),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop('continuar'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: dorado,
+                    foregroundColor: azul,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+                  ),
+                  child: const Text('Continuar', textAlign: TextAlign.center),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -966,11 +1162,21 @@ Future<void> cambiarMateriaSesion() async {
   }
 
   Future<void> intentarSalir() async {
+    if (procesandoEscaneo || operacionManual) return;
+    operacionManual = true;
+    try {
+      await _intentarSalirInterno();
+    } finally {
+      operacionManual = false;
+    }
+  }
+
+  Future<void> _intentarSalirInterno() async {
   // Si no hay registros, salir directamente sin preguntar.
   if (registrosSesion.isEmpty) {
     if (sesion != null) {
       await LocalStorage.eliminarSesionPorId(sesion!.sessionId);
-      await LocalStorage.guardarUltimoCodigo('');
+      await LocalStorage.guardarUltimoCodigo('', docenteId: docenteId);
     }
 
     if (!mounted) return;
@@ -1006,7 +1212,7 @@ Future<void> cambiarMateriaSesion() async {
 
     return SessionData(
       sessionId:
-          '${tipoRegistro}_p${parcial}_${materia.clave}_${DateFormat('yyyy-MM-dd_HH-mm-ss').format(now)}',
+          '${tipoRegistro}_${docenteId}_g${grupoSeleccionado!.id}_p${parcial}_${now.microsecondsSinceEpoch}',
       fechaCreacion: UtilsFechas.fechaHora(now),
       activa: true,
       tipoRegistro: tipoRegistro,
@@ -1014,11 +1220,13 @@ Future<void> cambiarMateriaSesion() async {
       parcial: parcial,
       materiaClave: materia.clave,
       materiaNombre: materia.nombre,
+      docenteId: docenteId,
+      grupoDocenteId: grupoSeleccionado!.id!,
     );
   }
 
   String generarIdRegistro() {
-    return DateTime.now().millisecondsSinceEpoch.toString();
+    return '${docenteId}_${DateTime.now().microsecondsSinceEpoch}';
   }
 
   String _obtenerHoraSesion(String fechaCreacion) {
@@ -1111,7 +1319,7 @@ Future<void> cambiarMateriaSesion() async {
 
     if (confirmacion != true) return;
 
-    await LocalStorage.eliminarRegistroPorId(registro.idRegistro);
+    await LocalStorage.eliminarRegistroPorId(registro.idRegistro, docenteId: docenteId);
 
     if (!mounted) return;
 
@@ -1134,6 +1342,8 @@ Future<void> cambiarMateriaSesion() async {
           turnoSesion = TurnoHelper.nombreTurno(ref.turno);
           modalidadSesion = TurnoHelper.nombreModalidad(ref.modalidad);
           plantelSesion = ref.plantel;
+        } else if (grupoSeleccionado != null) {
+          _mostrarContextoGrupo(grupoSeleccionado!);
         } else {
           grupoSesion = '';
           turnoSesion = '';
@@ -1142,7 +1352,7 @@ Future<void> cambiarMateriaSesion() async {
         }
       });
 
-      await LocalStorage.guardarUltimoCodigo(ultimoCodigo);
+      await LocalStorage.guardarUltimoCodigo(ultimoCodigo, docenteId: docenteId);
 
       if (!mounted) return;
 
@@ -1153,7 +1363,7 @@ Future<void> cambiarMateriaSesion() async {
   }
 
   Future<Map<String, dynamic>?> seleccionarGrupoParaAsistenciaMasiva() async {
-    final grupos = await LocalStorage.obtenerGruposConocidos();
+    final grupos = await LocalStorage.obtenerGruposConocidos(docenteId: docenteId);
 
     if (!mounted) return null;
 
@@ -1261,26 +1471,38 @@ Future<void> cambiarMateriaSesion() async {
   }
 
   Future<void> procesar(String codigo) async {
-    if (!puedeEscanear || sesion == null || parcial == null) return;
-
-    puedeEscanear = false;
-    cooldown?.cancel();
-
-    if (mounted) {
-      setState(() {
-        esperandoSiguienteEscaneo = true;
-      });
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true ||
+        !puedeEscanear ||
+        procesandoEscaneo ||
+        operacionManual ||
+        sesion == null ||
+        parcial == null) {
+      return;
     }
+    puedeEscanear = false;
+    procesandoEscaneo = true;
+    cooldown?.cancel();
+    final inicioEscaneo = DateTime.now();
+    try {
+      await _procesarCodigo(codigo);
+    } catch (_) {
+      if (mounted) {
+        activarBordeFeedback(Colors.red);
+        mostrarOverlay(EstadoEscaneo.error, 'No fue posible guardar el registro');
+      }
+    } finally {
+      procesandoEscaneo = false;
+      if (mounted) {
+        final transcurrido = DateTime.now().difference(inicioEscaneo);
+        final restante = tiempoCooldownEscaneo - transcurrido;
+        cooldown = Timer(restante.isNegative ? Duration.zero : restante, () {
+          if (mounted) puedeEscanear = true;
+        });
+      }
+    }
+  }
 
-    cooldown = Timer(tiempoCooldownEscaneo, () {
-      if (!mounted) return;
-
-      setState(() {
-        puedeEscanear = true;
-        esperandoSiguienteEscaneo = false;
-      });
-    });
-
+  Future<void> _procesarCodigo(String codigo) async {
     if (codigo == ultimoCodigo) {
       activarBordeFeedback(Colors.orange);
       mostrarOverlay(EstadoEscaneo.duplicado, 'Alumno ya registrado');
@@ -1288,76 +1510,24 @@ Future<void> cambiarMateriaSesion() async {
       return;
     }
 
-    final partes = codigo.split('|').map((e) => e.trim()).toList();
-
-    if (partes.length != 8) {
-      activarBordeFeedback(Colors.red);
-      mostrarOverlay(EstadoEscaneo.error, 'QR inválido');
-      await Future.wait([SonidoService.sonidoError(), SonidoService.vibrar()]);
+    final asignacion = grupoSeleccionado;
+    if (asignacion == null || asignacion.id == null) {
+      mostrarOverlay(EstadoEscaneo.error, 'Selecciona un grupo antes de escanear');
       return;
     }
 
-    final plantel = partes[0];
-    final matricula = partes[1];
-    final nombre = partes[2];
-    final semestre = partes[3];
-    final grupo = partes[4];
-    final turno = partes[5];
-    final modalidad = partes[6].toUpperCase();
-    final curp = partes[7].toUpperCase();
-
-    if (plantel.isEmpty ||
-        matricula.isEmpty ||
-        nombre.isEmpty ||
-        semestre.isEmpty ||
-        grupo.isEmpty ||
-        turno.isEmpty ||
-        modalidad.isEmpty ||
-        curp.isEmpty) {
+    final identidad = parsearQrIdentidad(codigo);
+    if (identidad == null) {
       activarBordeFeedback(Colors.red);
-      mostrarOverlay(EstadoEscaneo.error, 'QR inválido');
+      mostrarOverlay(EstadoEscaneo.error, 'QR inválido', detalle: 'Revisa la identidad del alumno');
       await Future.wait([SonidoService.sonidoError(), SonidoService.vibrar()]);
       return;
     }
+    final matricula = identidad.identificador;
+    final nombre = identidad.nombre;
+    final curp = identidad.curp;
 
-    if (turno != '1' && turno != '2' && turno != '4') {
-      activarBordeFeedback(Colors.red);
-      mostrarOverlay(EstadoEscaneo.error, 'Turno inválido');
-      await Future.wait([SonidoService.sonidoError(), SonidoService.vibrar()]);
-      return;
-    }
-
-    if (modalidad != 'E' && modalidad != 'S') {
-      activarBordeFeedback(Colors.red);
-      mostrarOverlay(EstadoEscaneo.error, 'Modalidad inválida');
-      await Future.wait([SonidoService.sonidoError(), SonidoService.vibrar()]);
-      return;
-    }
-
-    if (registrosSesion.isNotEmpty) {
-      final referencia = registrosSesion.first;
-
-      final mismoSemestre = referencia.semestre == semestre;
-      final mismoGrupo = referencia.grupo.toUpperCase() == grupo.toUpperCase();
-
-      if (!mismoSemestre || !mismoGrupo) {
-        activarBordeFeedback(Colors.red);
-        mostrarOverlay(
-          EstadoEscaneo.error,
-          'Alumno de otro grupo',
-          detalle: 'Este QR pertenece a $semestre° $grupo',
-        );
-
-        await Future.wait([
-          SonidoService.sonidoError(),
-          SonidoService.vibrar(),
-        ]);
-
-        return;
-      }
-    }
-
-    final yaExisteEnSesion = registrosSesion.any((r) => r.curp == curp);
+    final yaExisteEnSesion = registrosSesion.any((r) => r.curp.trim().toUpperCase() == curp);
 
     if (yaExisteEnSesion) {
       activarBordeFeedback(Colors.orange);
@@ -1371,13 +1541,13 @@ Future<void> cambiarMateriaSesion() async {
     final registro = RegistroAsistencia(
       idRegistro: generarIdRegistro(),
       sessionId: sesion!.sessionId,
-      plantel: plantel,
+      plantel: _plantelDeGrupo(asignacion),
       nombre: nombre,
       matricula: matricula,
-      semestre: semestre,
-      grupo: grupo,
-      turno: turno,
-      modalidad: modalidad,
+      semestre: asignacion.semestre,
+      grupo: asignacion.grupo,
+      turno: _turnoDeGrupo(asignacion),
+      modalidad: _modalidadDeGrupo(asignacion),
       curp: curp,
       materiaClave: sesion!.materiaClave,
       materiaNombre: sesion!.materiaNombre,
@@ -1386,10 +1556,12 @@ Future<void> cambiarMateriaSesion() async {
       fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
       codigo: codigo,
       parcial: parcial!,
+      docenteId: docenteId,
+      grupoDocenteId: asignacion.id!,
     );
 
     await LocalStorage.guardarRegistro(registro);
-    await LocalStorage.guardarUltimoCodigo(codigo);
+    await LocalStorage.guardarUltimoCodigo(codigo, docenteId: docenteId);
 
     if (!mounted) return;
 
@@ -1398,19 +1570,7 @@ Future<void> cambiarMateriaSesion() async {
       ultimoCodigo = codigo;
       registrosSesion.insert(0, registro);
 
-      grupoSesion = grupoSesion.isEmpty
-          ? TurnoHelper.grupoCompleto(semestre: semestre, grupo: grupo)
-          : grupoSesion;
-
-      turnoSesion = turnoSesion.isEmpty
-          ? TurnoHelper.nombreTurno(turno)
-          : turnoSesion;
-
-      modalidadSesion = modalidadSesion.isEmpty
-          ? TurnoHelper.nombreModalidad(modalidad)
-          : modalidadSesion;
-
-      plantelSesion = plantelSesion.isEmpty ? plantel : plantelSesion;
+      _mostrarContextoGrupo(asignacion);
     });
 
     activarBordeFeedback(Colors.green);
@@ -1480,13 +1640,7 @@ Future<void> cambiarMateriaSesion() async {
             const SizedBox(height: 7),
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: () async {
-                final materias = await LocalStorage.obtenerMateriasDocente();
-
-                if (materias.length <= 1) return;
-
-                await cambiarMateriaSesion();
-              },
+              onTap: cambiarMateriaSesion,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(
@@ -1585,44 +1739,6 @@ Future<void> cambiarMateriaSesion() async {
                 mensaje: mensaje,
                 detalle: detalleOverlay,
               ),
-              if (esperandoSiguienteEscaneo)
-                Positioned(
-                  bottom: 24,
-                  left: 20,
-                  right: 20,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.qr_code_scanner,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                        SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            'Espere para el siguiente escaneo...',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
             ],
           ),
         ),

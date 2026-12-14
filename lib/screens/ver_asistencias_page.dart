@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../models/registro_asistencia.dart';
 import '../services/local_storage.dart';
+import '../services/auth_service.dart';
 import '../services/turno_helper.dart';
 import '../widgets/tarjeta_sesion.dart';
 import 'detalle_sesion_page.dart';
@@ -18,6 +19,7 @@ class _VerAsistenciasPageState extends State<VerAsistenciasPage> {
   Map<int, Map<String, List<_SesionResumen>>> sesionesPorParcial = {};
   List<int> parcialesOrdenados = [];
   bool cargando = true;
+  int docenteId = 0;
 
   @override
   void initState() {
@@ -301,7 +303,8 @@ ButtonStyle _botonEliminarStyle() {
 
 
   Future<void> cargarSesiones() async {
-    final registros = await LocalStorage.obtenerTodosLosRegistros();
+    docenteId = await AuthService.obtenerDocenteIdInt();
+    final registros = await LocalStorage.obtenerTodosLosRegistros(docenteId: docenteId);
 
     final Map<String, List<RegistroAsistencia>> agrupadas = {};
 
@@ -483,6 +486,7 @@ ButtonStyle _botonEliminarStyle() {
                                       context,
                                       MaterialPageRoute(
                                         builder: (_) => DetalleSesionPage(
+                                           docenteId: docenteId,
                                           sessionId: s.sessionId,
                                           fechaClase: s.fechaClase,
                                           parcial: s.parcial,

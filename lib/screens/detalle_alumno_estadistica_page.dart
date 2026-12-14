@@ -3,8 +3,8 @@ import 'package:intl/intl.dart';
 
 import '../models/registro_asistencia.dart';
 import '../services/local_storage.dart';
-import '../services/utils_fechas.dart';
 import '../services/auth_service.dart';
+import '../services/utils_fechas.dart';
 
 class DetalleAlumnoEstadisticaPage extends StatefulWidget {
   final String curp;
@@ -42,6 +42,7 @@ class DetalleAlumnoEstadisticaPage extends StatefulWidget {
 class _DetalleAlumnoEstadisticaPageState
     extends State<DetalleAlumnoEstadisticaPage> {
   bool cargando = true;
+  int docenteId = 0;
   bool guardandoJustificacion = false;
   List<_DetalleDia> detalles = [];
   int totalSesiones = 0;
@@ -67,7 +68,8 @@ class _DetalleAlumnoEstadisticaPageState
   }
 
   Future<void> cargar() async {
-    final registros = await LocalStorage.obtenerTodosLosRegistros();
+    docenteId = await AuthService.obtenerDocenteIdInt();
+    final registros = await LocalStorage.obtenerTodosLosRegistros(docenteId: docenteId);
     final registrosGrupo = registros.where(_mismoGrupo).toList();
     final Map<String, List<RegistroAsistencia>> sesiones = {};
 
@@ -116,7 +118,6 @@ class _DetalleAlumnoEstadisticaPageState
     final justificadas = lista.where((d) => d.estado == 'Justificada').length;
     final faltas = lista.where((d) => d.estado == 'Falta').length;
     final total = lista.length;
-
     final porcentaje =
         total == 0 ? 0.0 : ((asistencias + justificadas) / total) * 100;
 
@@ -161,26 +162,6 @@ class _DetalleAlumnoEstadisticaPageState
     return Icons.check;
   }
 
-  ButtonStyle _secondaryDialogButtonStyle() {
-    return FilledButton.styleFrom(
-      backgroundColor: const Color(0xFF01152E),
-      foregroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      minimumSize: const Size(110, 48),
-      textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-    );
-  }
-
-  ButtonStyle _primaryDialogButtonStyle() {
-    return FilledButton.styleFrom(
-      backgroundColor: const Color(0xFFE3C076),
-      foregroundColor: const Color(0xFF01152E),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      minimumSize: const Size(110, 48),
-      textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-    );
-  }
-
   Future<void> _justificarFalta(_DetalleDia detalle) async {
     if (guardandoJustificacion) return;
 
@@ -190,21 +171,34 @@ class _DetalleAlumnoEstadisticaPageState
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text('Justificar falta'),
         content: Text(
-          '¿Deseas quitar la falta del ${_fechaVisible(detalle.fechaClase)} '
-          'de ${widget.nombre}?',
+          '¿Deseas cambiar la falta del ${_fechaVisible(detalle.fechaClase)} '
+          'a justificada para ${widget.nombre}?',
         ),
         actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
         actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            style: _secondaryDialogButtonStyle(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: _primaryDialogButtonStyle(),
-            child: const Text('Aceptar'),
-          ),
+          Row(children: [
+            Expanded(child: FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF01152E), foregroundColor: Colors.white,
+                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              child: const Text('Cancelar', textAlign: TextAlign.center),
+            )),
+            const SizedBox(width: 10),
+            Expanded(child: FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFE3C076), foregroundColor: const Color(0xFF01152E),
+                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              ),
+              child: const Text('Justificar', textAlign: TextAlign.center),
+            )),
+          ]),
         ],
       ),
     );
@@ -217,6 +211,7 @@ class _DetalleAlumnoEstadisticaPageState
 
     final registrosSesion = await LocalStorage.obtenerRegistrosPorSesion(
       detalle.sessionId,
+      docenteId: docenteId,
     );
 
     final yaTieneRegistro = registrosSesion.any((r) => r.curp == widget.curp);
@@ -235,7 +230,6 @@ class _DetalleAlumnoEstadisticaPageState
       return;
     }
 
-    final docenteId = await AuthService.obtenerDocenteIdInt();
     final ahora = DateTime.now();
     final referencia = detalle.referencia;
 
@@ -258,6 +252,7 @@ class _DetalleAlumnoEstadisticaPageState
       codigo: 'JUSTIFICACION_MANUAL',
       parcial: referencia.parcial,
       docenteId: docenteId,
+      grupoDocenteId: referencia.grupoDocenteId,
     );
 
     await LocalStorage.guardarRegistro(registro);
@@ -275,155 +270,6 @@ class _DetalleAlumnoEstadisticaPageState
       guardandoJustificacion = false;
     });
   }
-
-  Future<void> _quitarJustificacion(_DetalleDia detalle) async {
-  if (guardandoJustificacion) return;
-
-  final confirmar = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      title: const Text('Anular justificación'),
-      content: Text(
-        '¿Deseas anular la justificación del ${_fechaVisible(detalle.fechaClase)} '
-        'para ${widget.nombre}?',
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          style: _secondaryDialogButtonStyle(),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          style: _primaryDialogButtonStyle(),
-          child: const Text('Aceptar'),
-        ),
-      ],
-    ),
-  );
-
-  if (confirmar != true) return;
-
-  setState(() {
-    guardandoJustificacion = true;
-  });
-
-  await LocalStorage.quitarJustificacionManual(
-    sessionId: detalle.sessionId,
-    curp: widget.curp,
-  );
-
-  if (!mounted) return;
-
-  ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(content: Text('Justificación eliminada correctamente')),
-  );
-
-  await cargar();
-
-  if (!mounted) return;
-  setState(() {
-    guardandoJustificacion = false;
-  });
-}
-
-String _fechaConDia(String fecha) {
-  try {
-    final partes = fecha.split('/');
-
-    if (partes.length == 3) {
-      final dt = DateTime(
-        int.parse(partes[2]),
-        int.parse(partes[1]),
-        int.parse(partes[0]),
-      );
-
-      const dias = [
-        'Lun',
-        'Mar',
-        'Mié',
-        'Jue',
-        'Vie',
-        'Sáb',
-        'Dom',
-      ];
-
-      return '${dias[dt.weekday - 1]} $fecha';
-    }
-
-    final dt = DateTime.parse(fecha);
-
-    const dias = [
-      'Lun',
-      'Mar',
-      'Mié',
-      'Jue',
-      'Vie',
-      'Sáb',
-      'Dom',
-    ];
-
-    return '${dias[dt.weekday - 1]} ${_fechaVisible(fecha)}';
-  } catch (_) {
-    return fecha;
-  }
-}
-
-Future<void> _quitarAsistencia(_DetalleDia detalle) async {
-  if (guardandoJustificacion) return;
-
-  final confirmar = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      title: const Text('Marcar como falta'),
-      content: Text(
-        '¿Deseas eliminar la asistencia del ${_fechaVisible(detalle.fechaClase)} '
-        'para ${widget.nombre}? El alumno quedará con falta.',
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          style: _secondaryDialogButtonStyle(),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          style: _primaryDialogButtonStyle(),
-          child: const Text('Aceptar'),
-        ),
-      ],
-    ),
-  );
-
-  if (confirmar != true) return;
-
-  setState(() {
-    guardandoJustificacion = true;
-  });
-
-  await LocalStorage.eliminarAsistenciaManual(
-    sessionId: detalle.sessionId,
-    curp: widget.curp,
-  );
-
-  if (!mounted) return;
-
-  ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(content: Text('Asistencia eliminada correctamente')),
-  );
-
-  await cargar();
-
-  if (!mounted) return;
-
-  setState(() {
-    guardandoJustificacion = false;
-  });
-}
 
   Widget _resumenAlumno(String label, String value) {
     return Expanded(
@@ -549,8 +395,6 @@ Future<void> _quitarAsistencia(_DetalleDia detalle) async {
                       final d = detalles[index];
                       final color = _colorEstado(d.estado);
                       final esFalta = d.estado == 'Falta';
-                      final esJustificada = d.estado == 'Justificada';
-                      final esAsistencia = d.estado == 'Asistencia';
 
                       return Container(
                         padding: const EdgeInsets.all(14),
@@ -571,42 +415,27 @@ Future<void> _quitarAsistencia(_DetalleDia detalle) async {
                         child: Column(
                           children: [
                             Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 300),
-                                  transitionBuilder: (child, animation) {
-                                    return ScaleTransition(
-                                      scale: animation,
-                                      child: FadeTransition(
-                                        opacity: animation,
-                                        child: child,
-                                      ),
-                                    );
-                                  },
-                                  child: Container(
-                                    key: ValueKey(d.estado),
-                                    width: 44,
-                                    height: 44,
-                                    decoration: BoxDecoration(
-                                      color: color.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: Icon(
-                                      _iconoEstado(d.estado),
-                                      color: color,
-                                    ),
+                                Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    color: color.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    _iconoEstado(d.estado),
+                                    color: color,
                                   ),
                                 ),
-
                                 const SizedBox(width: 12),
-
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        _fechaConDia(_fechaVisible(d.fechaClase)),
+                                        _fechaVisible(d.fechaClase),
                                         style: const TextStyle(
                                           color: Color(0xFF01152E),
                                           fontWeight: FontWeight.bold,
@@ -624,47 +453,39 @@ Future<void> _quitarAsistencia(_DetalleDia detalle) async {
                                     ],
                                   ),
                                 ),
-
-                                if (esFalta || esJustificada || esAsistencia) ...[
-                                  const SizedBox(width: 8),
-                                  OutlinedButton.icon(
-                                    onPressed: guardandoJustificacion
-                                      ? null
-                                      : () {
-                                          if (esFalta) {
-                                            _justificarFalta(d);
-                                          } else if (esJustificada) {
-                                            _quitarJustificacion(d);
-                                          } else {
-                                            _quitarAsistencia(d);
-                                          }
-                                        },
-                                  icon: Icon(
-                                    esFalta
-                                        ? Icons.assignment_turned_in
-                                        : esJustificada
-                                            ? Icons.undo
-                                            : Icons.person_off,
-                                    size: 14,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
                                   ),
-                                  label: Text(
-                                    esFalta
-                                        ? 'Justificar'
-                                        : esJustificada
-                                            ? 'Anular'
-                                            : 'Falta',
-                                    style: const TextStyle(fontSize: 14),
+                                  decoration: BoxDecoration(
+                                    color: color.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                    style: OutlinedButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                      visualDensity: VisualDensity.compact,
+                                  child: Text(
+                                    d.estado,
+                                    style: TextStyle(
+                                      color: color,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
                                     ),
                                   ),
-                                ],
+                                ),
                               ],
                             ),
+                            if (esFalta) ...[
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: guardandoJustificacion
+                                      ? null
+                                      : () => _justificarFalta(d),
+                                  icon: const Icon(Icons.assignment_turned_in),
+                                  label: const Text('Justificar falta'),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       );

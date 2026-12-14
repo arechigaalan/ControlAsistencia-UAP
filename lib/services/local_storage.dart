@@ -18,6 +18,9 @@ class LocalStorage {
   static String _ultimoCodigoKey(int docenteId) =>
       docenteId > 0 ? 'ultimo_codigo_$docenteId' : 'ultimo_codigo';
 
+  static String _materiasDocenteKey(int docenteId) =>
+      docenteId > 0 ? 'materias_docente_$docenteId' : 'materias_docente';
+
   static Future<void> guardarSesion(SessionData sesion) async {
     final db = await DatabaseService.database;
 
@@ -36,15 +39,41 @@ class LocalStorage {
   static Future<SessionData?> obtenerSesion({int docenteId = 0}) async {
     final db = await DatabaseService.database;
 
-    final state = await db.query(
+    var state = await db.query(
       'app_state',
       where: 'key = ?',
       whereArgs: [_currentSessionKey(docenteId)],
       limit: 1,
     );
 
-    if (state.isEmpty) return null;
+    // Compatibilidad: antes de v9 la sesión actual se guardaba con una clave
+    // global. Solo se adopta si existen registros de esa sesión del docente.
+    if (state.isEmpty && docenteId > 0) {
+      final legacy = await db.query(
+        'app_state',
+        where: 'key = ?',
+        whereArgs: ['current_session_id'],
+        limit: 1,
+      );
+      if (legacy.isNotEmpty) {
+        final legacyId = (legacy.first['value'] ?? '').toString();
+        final propios = await db.rawQuery(
+          'SELECT COUNT(*) AS total FROM registros WHERE session_id = ? AND docente_id = ?',
+          [legacyId, docenteId],
+        );
+        final value = propios.first['total'];
+        final total = value is int ? value : int.tryParse('$value') ?? 0;
+        if (total > 0) {
+          await db.insert('app_state', {
+            'key': _currentSessionKey(docenteId),
+            'value': legacyId,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          state = legacy;
+        }
+      }
+    }
 
+    if (state.isEmpty) return null;
     final sessionId = (state.first['value'] ?? '').toString();
     if (sessionId.isEmpty) return null;
 
@@ -54,39 +83,70 @@ class LocalStorage {
       whereArgs: [sessionId],
       limit: 1,
     );
-
     if (rows.isEmpty) return null;
-
     return SessionData.fromMap(rows.first);
   }
 
 
-  static Future<void> guardarMateriasDocente(List<Materia> materias) async {
+  static Future<void> guardarMateriasDocente(
+    List<Materia> materias, {
+    int docenteId = 0,
+  }) async {
     final db = await DatabaseService.database;
-
     final value = json.encode(materias.map((m) => m.toMap()).toList());
-
     await db.insert('app_state', {
-      'key': 'materias_docente',
+      'key': _materiasDocenteKey(docenteId),
       'value': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  static Future<List<Materia>> obtenerMateriasDocente() async {
+  static Future<List<Materia>> obtenerMateriasDocente({int docenteId = 0}) async {
     final db = await DatabaseService.database;
-
-    final rows = await db.query(
+    final key = _materiasDocenteKey(docenteId);
+    var rows = await db.query(
       'app_state',
       where: 'key = ?',
-      whereArgs: ['materias_docente'],
+      whereArgs: [key],
       limit: 1,
     );
 
-    if (rows.isEmpty) return [];
+    // Compatibilidad con la selección global usada antes de separar usuarios.
+    if (rows.isEmpty && docenteId > 0) {
+      final propios = await db.rawQuery(
+        'SELECT COUNT(*) AS total FROM registros WHERE docente_id = ?',
+        [docenteId],
+      );
+      final valueTotal = propios.first['total'];
+      final totalPropios = valueTotal is int
+          ? valueTotal
+          : int.tryParse('$valueTotal') ?? 0;
 
+      // La clave global antigua solo se adopta para un docente que ya tiene
+      // registros propios en este dispositivo. Así un segundo usuario nuevo
+      // no hereda accidentalmente las materias del primero.
+      if (totalPropios > 0) {
+        final legacy = await db.query(
+          'app_state',
+          where: 'key = ?',
+          whereArgs: ['materias_docente'],
+          limit: 1,
+        );
+        if (legacy.isNotEmpty) {
+          final value = (legacy.first['value'] ?? '').toString();
+          if (value.isNotEmpty) {
+            await db.insert('app_state', {
+              'key': key,
+              'value': value,
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+            rows = legacy;
+          }
+        }
+      }
+    }
+
+    if (rows.isEmpty) return [];
     final value = (rows.first['value'] ?? '').toString();
     if (value.isEmpty) return [];
-
     try {
       final data = json.decode(value) as List<dynamic>;
       return data
@@ -98,8 +158,8 @@ class LocalStorage {
     }
   }
 
-  static Future<bool> materiasDocenteConfiguradas() async {
-    final materias = await obtenerMateriasDocente();
+  static Future<bool> materiasDocenteConfiguradas({int docenteId = 0}) async {
+    final materias = await obtenerMateriasDocente(docenteId: docenteId);
     return materias.isNotEmpty;
   }
 
@@ -202,76 +262,256 @@ class LocalStorage {
     );
   }
 
-  static Future<List<RegistroAsistencia>> obtenerTodosLosRegistros() async {
+  /// Repara registros históricos que quedaron con docente_id = 0 cuando
+  /// la sesión contiene al menos un registro con un único docente conocido.
+  /// No asigna registros ambiguos ni modifica asistencias que ya tienen dueño.
+  static Future<int> repararRegistrosLegadoPorSesion() async {
     final db = await DatabaseService.database;
 
-    final rows = await db.query('registros', orderBy: 'fecha_hora_escaneo ASC');
+    return db.transaction((txn) async {
+      final sesiones = await txn.rawQuery('''
+        SELECT session_id, MIN(docente_id) AS docente_id
+        FROM registros
+        WHERE docente_id > 0
+        GROUP BY session_id
+        HAVING COUNT(DISTINCT docente_id) = 1
+      ''');
 
+      var actualizados = 0;
+
+      for (final row in sesiones) {
+        final sessionId = (row['session_id'] ?? '').toString();
+        final valorDocente = row['docente_id'];
+        final docenteId = valorDocente is int
+            ? valorDocente
+            : int.tryParse('$valorDocente') ?? 0;
+
+        if (sessionId.isEmpty || docenteId <= 0) continue;
+
+        actualizados += await txn.update(
+          'registros',
+          {'docente_id': docenteId},
+          where: 'session_id = ? AND docente_id = 0',
+          whereArgs: [sessionId],
+        );
+
+        await txn.update(
+          'sesiones',
+          {'docente_id': docenteId},
+          where: 'session_id = ? AND (docente_id IS NULL OR docente_id = 0)',
+          whereArgs: [sessionId],
+        );
+      }
+
+      return actualizados;
+    });
+  }
+
+  static Future<int> contarRegistrosSinDocente() async {
+    final db = await DatabaseService.database;
+    final result = await db.rawQuery('''
+      SELECT COUNT(*) AS total
+      FROM registros
+      WHERE docente_id IS NULL OR docente_id = 0
+    ''');
+
+    final value = result.first['total'];
+    return value is int ? value : int.tryParse('$value') ?? 0;
+  }
+
+  /// Asociación explícita para registros antiguos cuyo propietario no puede
+  /// deducirse de forma segura. Debe llamarse únicamente tras confirmación
+  /// del docente autenticado.
+  static Future<int> asignarRegistrosSinDocente({required int docenteId}) async {
+    if (docenteId <= 0) return 0;
+
+    final db = await DatabaseService.database;
+
+    return db.transaction((txn) async {
+      final sesiones = await txn.rawQuery('''
+        SELECT DISTINCT session_id
+        FROM registros
+        WHERE docente_id IS NULL OR docente_id = 0
+      ''');
+
+      final actualizados = await txn.update(
+        'registros',
+        {'docente_id': docenteId},
+        where: 'docente_id IS NULL OR docente_id = 0',
+      );
+
+      for (final row in sesiones) {
+        final sessionId = (row['session_id'] ?? '').toString();
+        if (sessionId.isEmpty) continue;
+
+        final propietarios = await txn.rawQuery('''
+          SELECT COUNT(DISTINCT docente_id) AS total,
+                 MIN(docente_id) AS docente_id
+          FROM registros
+          WHERE session_id = ? AND docente_id > 0
+        ''', [sessionId]);
+
+        final totalValue = propietarios.first['total'];
+        final total = totalValue is int
+            ? totalValue
+            : int.tryParse('$totalValue') ?? 0;
+        final ownerValue = propietarios.first['docente_id'];
+        final ownerId = ownerValue is int
+            ? ownerValue
+            : int.tryParse('$ownerValue') ?? 0;
+
+        if (total == 1 && ownerId == docenteId) {
+          await txn.update(
+            'sesiones',
+            {'docente_id': docenteId},
+            where: 'session_id = ? AND (docente_id IS NULL OR docente_id = 0)',
+            whereArgs: [sessionId],
+          );
+        }
+      }
+
+      return actualizados;
+    });
+  }
+
+  static Future<List<RegistroAsistencia>> obtenerTodosLosRegistros({required int docenteId}) async {
+    final db = await DatabaseService.database;
+    final rows = await db.query(
+      'registros',
+      where: 'docente_id = ?',
+      whereArgs: [docenteId],
+      orderBy: 'fecha_hora_escaneo ASC',
+    );
     return rows.map(RegistroAsistencia.fromMap).toList();
   }
 
   static Future<List<RegistroAsistencia>> obtenerRegistrosPorSesion(
-    String sessionId,
-  ) async {
+    String sessionId, {
+    int? docenteId,
+  }) async {
     final db = await DatabaseService.database;
-
     final rows = await db.query(
       'registros',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: docenteId == null ? 'session_id = ?' : 'session_id = ? AND docente_id = ?',
+      whereArgs: docenteId == null ? [sessionId] : [sessionId, docenteId],
       orderBy: 'fecha_hora_escaneo ASC',
     );
-
     return rows.map(RegistroAsistencia.fromMap).toList();
   }
 
-  static Future<void> eliminarRegistroPorId(String idRegistro) async {
+  static Future<void> eliminarRegistroPorId(String idRegistro, {int? docenteId}) async {
     final db = await DatabaseService.database;
-
     await db.delete(
       'registros',
-      where: 'id_registro = ?',
-      whereArgs: [idRegistro],
+      where: docenteId == null ? 'id_registro = ?' : 'id_registro = ? AND docente_id = ?',
+      whereArgs: docenteId == null ? [idRegistro] : [idRegistro, docenteId],
     );
   }
 
-  static Future<int> contarRegistros() async {
+  static Future<int> contarRegistros({required int docenteId}) async {
     final db = await DatabaseService.database;
-
-    final result = await db.rawQuery('SELECT COUNT(*) AS total FROM registros');
-
-    return (result.first['total'] as int?) ?? 0;
-  }
-
-  static Future<int> contarSesiones() async {
-    final db = await DatabaseService.database;
-
     final result = await db.rawQuery(
-      'SELECT COUNT(DISTINCT session_id) AS total FROM registros',
+      'SELECT COUNT(*) AS total FROM registros WHERE docente_id = ?',
+      [docenteId],
     );
-
-    return (result.first['total'] as int?) ?? 0;
+    final value = result.first['total'];
+    return value is int ? value : int.tryParse('$value') ?? 0;
   }
 
-  static Future<void> borrarTodosLosRegistros() async {
-  final db = await DatabaseService.database;
+  static Future<int> contarSesiones({required int docenteId}) async {
+    final db = await DatabaseService.database;
+    final result = await db.rawQuery(
+      'SELECT COUNT(DISTINCT session_id) AS total FROM registros WHERE docente_id = ?',
+      [docenteId],
+    );
+    final value = result.first['total'];
+    return value is int ? value : int.tryParse('$value') ?? 0;
+  }
 
-  await db.delete('registros');
-  await db.delete('sesiones');
-  await db.delete('alumnos');
-  await db.delete('materias');
+  /// Incluye datos académicos que no aparecen en el contador de asistencias.
+  static Future<bool> tieneDatosParaBorrar({required int docenteId}) async {
+    if (docenteId <= 0) return false;
+    final db = await DatabaseService.database;
+    final rows = await db.rawQuery('''
+      SELECT (
+        EXISTS (SELECT 1 FROM registros WHERE docente_id = ?)
+        OR EXISTS (SELECT 1 FROM grupos_docente WHERE docente_id = ?)
+        OR EXISTS (SELECT 1 FROM padron_grupo_materia WHERE docente_id = ?)
+        OR EXISTS (
+          SELECT 1 FROM sesiones s
+          WHERE s.docente_id = ? OR (
+            COALESCE(s.docente_id, 0) = 0 AND (
+              s.grupo_docente_id IN (SELECT id FROM grupos_docente WHERE docente_id = ?)
+              OR s.session_id IN (SELECT value FROM app_state WHERE key = ?)
+            )
+          )
+        )
+      ) AS hay_datos
+    ''', [docenteId, docenteId, docenteId, docenteId, docenteId,
+      _currentSessionKey(docenteId)]);
+    if (rows.first['hay_datos'] == 1) return true;
+    // Sin adoptar la configuración global ni considerar el marcador vacío.
+    final configuracion = await db.query('app_state',
+      columns: ['value'],
+      where: 'key = ?', whereArgs: [_materiasDocenteKey(docenteId)], limit: 1);
+    if (configuracion.isEmpty) return false;
+    final valor = (configuracion.first['value'] ?? '').toString().trim();
+    if (valor.isEmpty) return false;
+    try {
+      final datos = json.decode(valor);
+      return datos is List && datos.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
 
-  await db.delete(
-    'app_state',
-    where: 'key IN (?, ?, ?, ?)',
-    whereArgs: [
-      'current_session_id',
-      'ultimo_codigo',
-      'materias_docente',
-      'materias_catalogo_version',
-    ],
-  );
-}
+  /// Borra los datos académicos del docente, nunca su sesión de autenticación
+  /// ni los datos de otros usuarios o el catálogo institucional compartido.
+  static Future<void> borrarTodosLosRegistros({required int docenteId}) async {
+    if (docenteId <= 0) throw ArgumentError('Docente inválido');
+    final db = await DatabaseService.database;
+    await db.transaction((txn) async {
+      final sesiones = await txn.rawQuery(
+        "SELECT session_id FROM sesiones WHERE docente_id = ? "
+        "OR (COALESCE(docente_id, 0) = 0 AND ("
+        "EXISTS (SELECT 1 FROM registros r WHERE r.session_id = sesiones.session_id AND r.docente_id = ?) "
+        "OR grupo_docente_id IN (SELECT id FROM grupos_docente WHERE docente_id = ?) "
+        "OR session_id IN (SELECT value FROM app_state WHERE key = ?)))",
+        [docenteId, docenteId, docenteId, _currentSessionKey(docenteId)],
+      );
+      final ids = sesiones.map((r) => (r['session_id'] ?? '').toString()).toSet();
+      await txn.delete('registros', where: 'docente_id = ?', whereArgs: [docenteId]);
+
+      // Se conservan sesiones excepcionales que aún tengan registros ajenos
+      // o sin propietario: no se elimina información de procedencia incierta.
+      for (final id in ids) {
+        final eliminadas = await txn.rawDelete(
+          'DELETE FROM sesiones WHERE session_id = ? AND NOT EXISTS '
+          '(SELECT 1 FROM registros WHERE session_id = ?)', [id, id]);
+        if (eliminadas > 0) {
+          final legado = await txn.delete('app_state',
+            where: 'key = ? AND value = ?', whereArgs: ['current_session_id', id]);
+          if (legado > 0) {
+            await txn.delete('app_state', where: 'key = ?', whereArgs: ['ultimo_codigo']);
+          }
+        }
+      }
+      await txn.delete('padron_grupo_materia', where: 'docente_id = ?', whereArgs: [docenteId]);
+      await txn.delete('grupos_docente', where: 'docente_id = ?', whereArgs: [docenteId]);
+      await txn.delete('app_state', where: 'key IN (?, ?, ?)', whereArgs: [
+        _currentSessionKey(docenteId), _ultimoCodigoKey(docenteId), _materiasDocenteKey(docenteId),
+      ]);
+      // Una lista vacía evita volver a heredar la selección global antigua.
+      await txn.insert('app_state', {
+        'key': _materiasDocenteKey(docenteId), 'value': '[]',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.rawDelete('''
+        DELETE FROM alumnos
+        WHERE NOT EXISTS (SELECT 1 FROM registros r WHERE r.curp = alumnos.curp)
+          AND NOT EXISTS (SELECT 1 FROM padron_grupo_materia p WHERE p.curp = alumnos.curp)
+      ''');
+    });
+  }
 
   static Future<void> guardarCatalogoMaterias(List<Materia> materias) async {
   final db = await DatabaseService.database;
@@ -390,29 +630,25 @@ static Future<void> actualizarMateriaSesionYRegistros({
   required String sessionId,
   required String materiaClave,
   required String materiaNombre,
+  int? docenteId,
+  int? grupoDocenteId,
 }) async {
   final db = await DatabaseService.database;
-
   await db.transaction((txn) async {
-    await txn.update(
-      'sesiones',
-      {
-        'materia_clave': materiaClave,
-        'materia_nombre': materiaNombre,
-      },
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
-    );
-
-    await txn.update(
-      'registros',
-      {
-        'materia_clave': materiaClave,
-        'materia_nombre': materiaNombre,
-      },
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
-    );
+    await txn.update('sesiones', {
+      'materia_clave': materiaClave,
+      'materia_nombre': materiaNombre,
+      'grupo_docente_id': ?grupoDocenteId,
+    }, where: docenteId == null ? 'session_id = ?' : 'session_id = ? AND (docente_id = ? OR docente_id = 0)',
+       whereArgs: docenteId == null ? [sessionId] : [sessionId, docenteId]);
+    await txn.update('registros', {
+      'materia_clave': materiaClave,
+      'materia_nombre': materiaNombre,
+      'grupo_docente_id': ?grupoDocenteId,
+      'sincronizado': 0,
+      'fecha_sincronizacion': null,
+    }, where: docenteId == null ? 'session_id = ?' : 'session_id = ? AND docente_id = ?',
+       whereArgs: docenteId == null ? [sessionId] : [sessionId, docenteId]);
   });
 }
 
@@ -461,6 +697,7 @@ static Future<void> eliminarAsistenciaManual({
 }
 
 static Future<void> eliminarGrupoMateria({
+  required int docenteId,
   required String plantel,
   required String semestre,
   required String grupo,
@@ -471,10 +708,26 @@ static Future<void> eliminarGrupoMateria({
   final db = await DatabaseService.database;
 
   await db.transaction((txn) async {
+    final sesiones = await txn.rawQuery(
+      '''
+      SELECT DISTINCT session_id
+      FROM registros
+      WHERE docente_id = ?
+        AND plantel = ?
+        AND semestre = ?
+        AND grupo = ?
+        AND turno = ?
+        AND modalidad = ?
+        AND materia_clave = ?
+      ''',
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave],
+    );
+
     await txn.delete(
       'registros',
       where: '''
-        plantel = ?
+        docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -482,6 +735,7 @@ static Future<void> eliminarGrupoMateria({
         AND materia_clave = ?
       ''',
       whereArgs: [
+        docenteId,
         plantel,
         semestre,
         grupo,
@@ -491,36 +745,30 @@ static Future<void> eliminarGrupoMateria({
       ],
     );
 
-    await txn.delete(
-      'alumnos',
-      where: '''
-        plantel = ?
-        AND semestre = ?
-        AND grupo = ?
-        AND turno = ?
-        AND modalidad = ?
-      ''',
-      whereArgs: [
-        plantel,
-        semestre,
-        grupo,
-        turno,
-        modalidad,
-      ],
-    );
+    for (final row in sesiones) {
+      final sessionId = (row['session_id'] ?? '').toString();
+      if (sessionId.isEmpty) continue;
+      final restantes = await txn.rawQuery(
+        'SELECT COUNT(*) AS total FROM registros WHERE session_id = ?',
+        [sessionId],
+      );
+      final value = restantes.first['total'];
+      final total = value is int ? value : int.tryParse('$value') ?? 0;
+      if (total == 0) {
+        await txn.delete('sesiones', where: 'session_id = ?', whereArgs: [sessionId]);
+      }
+    }
 
-    await txn.delete(
-      'sesiones',
-      where: '''
-        session_id NOT IN (
-          SELECT DISTINCT session_id FROM registros
-        )
-      ''',
-    );
+    await txn.rawDelete('''
+      DELETE FROM alumnos
+      WHERE curp NOT IN (SELECT DISTINCT curp FROM registros)
+        AND curp NOT IN (SELECT DISTINCT curp FROM padron_grupo_materia)
+    ''');
   });
 }
 
 static Future<int> actualizarMateriaGrupo({
+  required int docenteId,
   required String plantel,
   required String semestre,
   required String grupo,
@@ -537,21 +785,15 @@ static Future<int> actualizarMateriaGrupo({
       '''
       SELECT DISTINCT session_id
       FROM registros
-      WHERE plantel = ?
+      WHERE docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
         AND modalidad = ?
         AND materia_clave = ?
       ''',
-      [
-        plantel,
-        semestre,
-        grupo,
-        turno,
-        modalidad,
-        materiaClaveActual,
-      ],
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClaveActual],
     );
 
     final sessionIds = sesionesRows
@@ -561,14 +803,13 @@ static Future<int> actualizarMateriaGrupo({
 
     if (sessionIds.isEmpty) return 0;
 
-    // Una sesión debe pertenecer a un solo grupo. Esta validación evita
-    // dejar la sesión con una materia y parte de sus registros con otra.
     for (final sessionId in sessionIds) {
       final fueraDelGrupo = await txn.rawQuery(
         '''
         SELECT COUNT(*) AS total
         FROM registros
         WHERE session_id = ?
+          AND docente_id = ?
           AND NOT (
             plantel = ?
             AND semestre = ?
@@ -578,40 +819,40 @@ static Future<int> actualizarMateriaGrupo({
             AND materia_clave = ?
           )
         ''',
-        [
-          sessionId,
-          plantel,
-          semestre,
-          grupo,
-          turno,
-          modalidad,
-          materiaClaveActual,
-        ],
+        [sessionId, docenteId, plantel, semestre, grupo, turno, modalidad, materiaClaveActual],
       );
 
-      final valorTotal = fueraDelGrupo.first['total'];
-      final totalFuera = valorTotal is int
-          ? valorTotal
-          : int.tryParse((valorTotal ?? '0').toString()) ?? 0;
-
+      final value = fueraDelGrupo.first['total'];
+      final totalFuera = value is int ? value : int.tryParse('$value') ?? 0;
       if (totalFuera > 0) {
         throw StateError(
-          'No se puede cambiar la materia porque una sesión contiene '
-          'registros de más de un grupo.',
+          'No se puede cambiar la materia porque una sesión contiene registros de más de un grupo.',
         );
       }
     }
+
+    // El historial puede corregirse a una materia no configurada; no se
+    // conserva un vínculo de grupo que contradiga esa corrección.
+    final coincidencias = await txn.query('grupos_docente', columns: ['id'],
+      where: 'docente_id = ? AND plantel = ? AND semestre = ? AND grupo = ? AND turno = ? AND modalidad = ? AND materia_clave = ? AND activo = 1',
+      whereArgs: [docenteId, plantel.replaceFirst(RegExp(r'^Plantel '), ''), semestre, grupo,
+        turno == '1' ? 'Matutino' : turno == '2' ? 'Vespertino' : turno == '4' ? 'Sabatino' : turno,
+        modalidad == 'E' ? 'Escolarizado' : modalidad == 'S' ? 'Semiescolarizado' : modalidad,
+        materiaClaveNueva], limit: 1);
+    final nuevoGrupoId = coincidencias.isEmpty ? 0 : (coincidencias.first['id'] as int);
 
     final registrosActualizados = await txn.update(
       'registros',
       {
         'materia_clave': materiaClaveNueva,
         'materia_nombre': materiaNombreNueva,
+        'grupo_docente_id': nuevoGrupoId,
         'sincronizado': 0,
         'fecha_sincronizacion': null,
       },
       where: '''
-        plantel = ?
+        docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -619,6 +860,7 @@ static Future<int> actualizarMateriaGrupo({
         AND materia_clave = ?
       ''',
       whereArgs: [
+        docenteId,
         plantel,
         semestre,
         grupo,
@@ -629,14 +871,13 @@ static Future<int> actualizarMateriaGrupo({
     );
 
     final placeholders = List.filled(sessionIds.length, '?').join(', ');
-
     await txn.rawUpdate(
       '''
       UPDATE sesiones
-      SET materia_clave = ?, materia_nombre = ?
-      WHERE session_id IN ($placeholders)
+      SET materia_clave = ?, materia_nombre = ?, grupo_docente_id = ?
+      WHERE session_id IN ($placeholders) AND (docente_id = ? OR docente_id = 0)
       ''',
-      [materiaClaveNueva, materiaNombreNueva, ...sessionIds],
+      [materiaClaveNueva, materiaNombreNueva, nuevoGrupoId, ...sessionIds, docenteId],
     );
 
     return registrosActualizados;
@@ -699,31 +940,29 @@ static Future<void> guardarVersionCatalogoMaterias(int version) async {
 }
 
 static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
+  required int docenteId,
   required String plantel,
   required String semestre,
   required String grupo,
   required String turno,
   required String modalidad,
+  String? materiaClave,
 }) async {
   final db = await DatabaseService.database;
-
-  return db.query(
-    'alumnos',
-    where: '''
-      plantel = ?
+  return db.rawQuery(
+    '''
+    SELECT DISTINCT curp, nombre, matricula, plantel, semestre, grupo, turno, modalidad
+    FROM registros
+    WHERE docente_id = ?
+      AND plantel = ?
       AND semestre = ?
       AND grupo = ?
       AND turno = ?
       AND modalidad = ?
+      AND (? IS NULL OR materia_clave = ?)
+    ORDER BY nombre ASC
     ''',
-    whereArgs: [
-      plantel,
-      semestre,
-      grupo,
-      turno,
-      modalidad,
-    ],
-    orderBy: 'nombre ASC',
+    [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave, materiaClave],
   );
 }
 
@@ -731,26 +970,21 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
   // ESTADÍSTICAS
   // =========================
 
-  static Future<List<Map<String, dynamic>>> obtenerGruposDetectados() async {
+  static Future<List<Map<String, dynamic>>> obtenerGruposDetectados({required int docenteId}) async {
     final db = await DatabaseService.database;
-
     return db.rawQuery('''
-      SELECT
-        plantel,
-        semestre,
-        grupo,
-        turno,
-        modalidad,
-        materia_clave,
-        materia_nombre,
-        COUNT(DISTINCT curp) AS total_alumnos
+      SELECT plantel, semestre, grupo, turno, modalidad,
+             materia_clave, materia_nombre,
+             COUNT(DISTINCT curp) AS total_alumnos
       FROM registros
+      WHERE docente_id = ?
       GROUP BY plantel, semestre, grupo, turno, modalidad, materia_clave, materia_nombre
       ORDER BY plantel ASC, semestre ASC, grupo ASC, turno ASC, modalidad ASC, materia_nombre ASC
-    ''');
+    ''', [docenteId]);
   }
 
   static Future<List<Map<String, dynamic>>> obtenerAlumnosPorGrupo({
+    required int docenteId,
     required String plantel,
     required String semestre,
     required String grupo,
@@ -772,7 +1006,8 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
         turno,
         modalidad
       FROM registros
-      WHERE plantel = ?
+      WHERE docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -780,7 +1015,7 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
         AND materia_clave = ?
       ORDER BY nombre ASC
       ''',
-      [plantel, semestre, grupo, turno, modalidad, materiaClave],
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave],
     );
   }
 
@@ -809,27 +1044,20 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
 }
 
 
-  static Future<List<Map<String, dynamic>>> obtenerGruposConocidos() async {
+  static Future<List<Map<String, dynamic>>> obtenerGruposConocidos({required int docenteId}) async {
     final db = await DatabaseService.database;
-
     return db.rawQuery('''
-      SELECT DISTINCT
-        plantel,
-        semestre,
-        grupo,
-        turno,
-        modalidad
-      FROM alumnos
-      WHERE plantel != ''
-        AND semestre != ''
-        AND grupo != ''
-        AND turno != ''
-        AND modalidad != ''
+      SELECT DISTINCT plantel, semestre, grupo, turno, modalidad
+      FROM registros
+      WHERE docente_id = ?
+        AND plantel != '' AND semestre != '' AND grupo != ''
+        AND turno != '' AND modalidad != ''
       ORDER BY plantel ASC, semestre ASC, grupo ASC, turno ASC, modalidad ASC
-    ''');
-    }
+    ''', [docenteId]);
+  }
 
   static Future<List<int>> obtenerParcialesPorGrupoMateria({
+    required int docenteId,
     required String plantel,
     required String semestre,
     required String grupo,
@@ -843,7 +1071,8 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
       '''
       SELECT DISTINCT parcial
       FROM registros
-      WHERE plantel = ?
+      WHERE docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -851,7 +1080,7 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
         AND materia_clave = ?
       ORDER BY parcial ASC
       ''',
-      [plantel, semestre, grupo, turno, modalidad, materiaClave],
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave],
     );
 
     return rows
@@ -863,6 +1092,7 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
   }
 
   static Future<int> contarSesionesPorGrupoYParcial({
+    required int docenteId,
     required String plantel,
     required String semestre,
     required String grupo,
@@ -877,7 +1107,8 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
       '''
       SELECT COUNT(DISTINCT session_id) AS total
       FROM registros
-      WHERE plantel = ?
+      WHERE docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -885,13 +1116,14 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
         AND materia_clave = ?
         AND parcial = ?
       ''',
-      [plantel, semestre, grupo, turno, modalidad, materiaClave, parcial],
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave, parcial],
     );
 
     return (result.first['total'] as int?) ?? 0;
   }
 
   static Future<Map<String, Map<String, dynamic>>> obtenerConteoPorAlumno({
+    required int docenteId,
     required String plantel,
     required String semestre,
     required String grupo,
@@ -910,7 +1142,8 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
         SUM(CASE WHEN tipo_registro = 'justificada' THEN 1 ELSE 0 END) AS justificadas,
         COUNT(*) AS total_validas
       FROM registros
-      WHERE plantel = ?
+      WHERE docente_id = ?
+        AND plantel = ?
         AND semestre = ?
         AND grupo = ?
         AND turno = ?
@@ -919,7 +1152,7 @@ static Future<void> eliminarSesionYRegistros(String sessionId) async {
         AND parcial = ?
       GROUP BY curp
       ''',
-      [plantel, semestre, grupo, turno, modalidad, materiaClave, parcial],
+      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave, parcial],
     );
 
     final Map<String, Map<String, dynamic>> resultado = {};
@@ -1076,6 +1309,21 @@ static Future<int> contarRegistrosSincronizados() async {
     );
 
     return rows.map(GrupoDocente.fromMap).toList();
+  }
+
+  /// Adaptador temporal para el escáner anterior: únicamente materias de
+  /// grupos activos del docente. No copia ni altera la selección heredada.
+  static Future<List<Materia>> obtenerMateriasParaEscaner(int docenteId) async {
+    if (docenteId <= 0) return [];
+    final grupos = await obtenerGruposDocente(docenteId);
+    final porClave = <String, Materia>{};
+    for (final g in grupos) {
+      porClave.putIfAbsent(g.materiaClave, () => Materia(
+        clave: g.materiaClave, nombre: g.materiaNombre,
+        semestre: g.semestre, plan: g.plan,
+      ));
+    }
+    return porClave.values.toList()..sort((a, b) => a.nombre.compareTo(b.nombre));
   }
 
   static Future<bool> gruposDocenteConfigurados(int docenteId) async {

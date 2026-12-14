@@ -5,6 +5,7 @@ import '../services/local_storage.dart';
 import '../widgets/lista_registros_sesion.dart';
 
 class DetalleSesionPage extends StatefulWidget {
+  final int docenteId;
   final String sessionId;
   final String fechaClase;
   final String tituloSesion;
@@ -12,6 +13,7 @@ class DetalleSesionPage extends StatefulWidget {
 
   const DetalleSesionPage({
     super.key,
+    required this.docenteId,
     required this.sessionId,
     required this.fechaClase,
     required this.tituloSesion,
@@ -39,6 +41,7 @@ class _DetalleSesionPageState extends State<DetalleSesionPage> {
   Future<void> cargarRegistros() async {
     final lista = await LocalStorage.obtenerRegistrosPorSesion(
       widget.sessionId,
+      docenteId: widget.docenteId,
     );
 
     lista.sort((a, b) => b.fechaHoraEscaneo.compareTo(a.fechaHoraEscaneo));
@@ -59,11 +62,13 @@ class _DetalleSesionPageState extends State<DetalleSesionPage> {
       final referencia = lista.first;
 
       final alumnosGrupo = await LocalStorage.obtenerAlumnosBasePorGrupo(
+        docenteId: widget.docenteId,
         plantel: referencia.plantel,
         semestre: referencia.semestre,
         grupo: referencia.grupo,
         turno: referencia.turno,
         modalidad: referencia.modalidad,
+        materiaClave: referencia.grupoDocenteId > 0 ? referencia.materiaClave : null,
       );
 
       for (final alumno in alumnosGrupo) {
@@ -71,7 +76,7 @@ class _DetalleSesionPageState extends State<DetalleSesionPage> {
 
         if (curp.isEmpty) continue;
 
-        if (!registradosCurp.contains(curp)) {
+        if (registradosCurp.add(curp)) {
           faltasTemp.add(
             RegistroAsistencia(
               idRegistro: 'falta_${widget.sessionId}_$curp',
@@ -91,6 +96,8 @@ class _DetalleSesionPageState extends State<DetalleSesionPage> {
               fechaHoraEscaneo: '',
               codigo: 'FALTA_CALCULADA',
               parcial: widget.parcial,
+              docenteId: widget.docenteId,
+              grupoDocenteId: referencia.grupoDocenteId,
             ),
           );
         }
