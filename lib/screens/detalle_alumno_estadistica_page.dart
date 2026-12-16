@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../models/registro_asistencia.dart';
+import '../models/resumen_asistencia_grupo.dart';
 import '../services/local_storage.dart';
 import '../services/auth_service.dart';
 import '../services/utils_fechas.dart';
+import '../widgets/dialogo_eliminacion.dart';
 
 class DetalleAlumnoEstadisticaPage extends StatefulWidget {
+  final int? grupoDocenteId;
+  final int? docenteIdEsperado;
   final String curp;
   final String nombre;
   final String matricula;
@@ -21,6 +25,8 @@ class DetalleAlumnoEstadisticaPage extends StatefulWidget {
 
   const DetalleAlumnoEstadisticaPage({
     super.key,
+    this.grupoDocenteId,
+    this.docenteIdEsperado,
     required this.curp,
     required this.nombre,
     required this.matricula,
@@ -42,6 +48,7 @@ class DetalleAlumnoEstadisticaPage extends StatefulWidget {
 class _DetalleAlumnoEstadisticaPageState
     extends State<DetalleAlumnoEstadisticaPage> {
   bool cargando = true;
+  bool _error = false;
   int docenteId = 0;
   bool guardandoJustificacion = false;
   List<_DetalleDia> detalles = [];
@@ -50,6 +57,7 @@ class _DetalleAlumnoEstadisticaPageState
   int totalJustificadas = 0;
   int totalFaltas = 0;
   double porcentajeAsistencia = 0;
+  String? _detalleDeslizado;
 
   @override
   void initState() {
@@ -57,81 +65,49 @@ class _DetalleAlumnoEstadisticaPageState
     cargar();
   }
 
-  bool _mismoGrupo(RegistroAsistencia r) {
-    return r.plantel == widget.plantel &&
-        r.semestre == widget.semestre &&
-        r.grupo == widget.grupo &&
-        r.turno == widget.turno &&
-        r.modalidad == widget.modalidad &&
-        r.materiaClave == widget.materiaClave &&
-        r.parcial == widget.parcial;
-  }
-
   Future<void> cargar() async {
-    docenteId = await AuthService.obtenerDocenteIdInt();
-    final registros = await LocalStorage.obtenerTodosLosRegistros(docenteId: docenteId);
-    final registrosGrupo = registros.where(_mismoGrupo).toList();
-    final Map<String, List<RegistroAsistencia>> sesiones = {};
-
-    for (final r in registrosGrupo) {
-      sesiones.putIfAbsent(r.sessionId, () => []).add(r);
-    }
-
-    final lista = <_DetalleDia>[];
-
-    for (final entry in sesiones.entries) {
-      final registrosSesion = entry.value;
-      registrosSesion.sort(
-        (a, b) => a.fechaHoraEscaneo.compareTo(b.fechaHoraEscaneo),
-      );
-
-      final referencia = registrosSesion.first;
-      RegistroAsistencia? registroAlumno;
-
-      for (final r in registrosSesion) {
-        if (r.curp == widget.curp) {
-          registroAlumno = r;
-          break;
-        }
+    try {
+      docenteId = await AuthService.obtenerDocenteIdInt();
+      if (docenteId <= 0 || (widget.docenteIdEsperado != null &&
+          docenteId != widget.docenteIdEsperado)) {
+        if (mounted) Navigator.of(context).pop();
+        return;
       }
-
-      final estado = registroAlumno == null
-          ? 'Falta'
-          : registroAlumno.tipoRegistro.toLowerCase() == 'justificada'
-              ? 'Justificada'
-              : 'Asistencia';
-
-      lista.add(
-        _DetalleDia(
-          sessionId: entry.key,
-          fechaClase: referencia.fechaClase,
-          horaSesion: _hora(referencia.fechaHoraEscaneo),
-          estado: estado,
-          referencia: referencia,
-        ),
+      final resumen = await LocalStorage.obtenerResumenAsistenciaGrupo(
+        docenteId: docenteId, grupoDocenteId: widget.grupoDocenteId,
+        plantel: widget.plantel, semestre: widget.semestre, grupo: widget.grupo,
+        turno: widget.turno, modalidad: widget.modalidad, materiaClave: widget.materiaClave,
+        parcial: widget.parcial,
       );
+      final lista = resumen.sesiones.reversed.map((s) => _DetalleDia(
+        sessionId: s.sessionId, fechaClase: s.referencia.fechaClase,
+        horaSesion: _hora(s.referencia.fechaHoraEscaneo),
+        estado: s.estado(widget.curp), referencia: s.referencia,
+      )).toList();
+
+      final asistencias = lista.where((d) => d.estado == 'Asistencia').length;
+      final justificadas = lista.where((d) => d.estado == 'Justificada').length;
+      final faltas = lista.where((d) => d.estado == 'Falta').length;
+      final total = lista.length;
+      final porcentaje =
+          total == 0 ? 0.0 : ((asistencias + justificadas) / total) * 100;
+
+      if (!mounted) return;
+
+      setState(() {
+        detalles = lista;
+        _detalleDeslizado = null;
+        totalSesiones = total;
+        totalAsistencias = asistencias;
+        totalJustificadas = justificadas;
+        totalFaltas = faltas;
+        porcentajeAsistencia = porcentaje;
+        cargando = false;
+        _error = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() { cargando = false; _error = true; });
     }
-
-    lista.sort((a, b) => b.fechaClase.compareTo(a.fechaClase));
-
-    final asistencias = lista.where((d) => d.estado == 'Asistencia').length;
-    final justificadas = lista.where((d) => d.estado == 'Justificada').length;
-    final faltas = lista.where((d) => d.estado == 'Falta').length;
-    final total = lista.length;
-    final porcentaje =
-        total == 0 ? 0.0 : ((asistencias + justificadas) / total) * 100;
-
-    if (!mounted) return;
-
-    setState(() {
-      detalles = lista;
-      totalSesiones = total;
-      totalAsistencias = asistencias;
-      totalJustificadas = justificadas;
-      totalFaltas = faltas;
-      porcentajeAsistencia = porcentaje;
-      cargando = false;
-    });
   }
 
   String _fechaVisible(String fecha) {
@@ -165,110 +141,93 @@ class _DetalleAlumnoEstadisticaPageState
   Future<void> _justificarFalta(_DetalleDia detalle) async {
     if (guardandoJustificacion) return;
 
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Justificar falta'),
-        content: Text(
-          '¿Deseas cambiar la falta del ${_fechaVisible(detalle.fechaClase)} '
-          'a justificada para ${widget.nombre}?',
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        actions: [
-          Row(children: [
-            Expanded(child: FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF01152E), foregroundColor: Colors.white,
-                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              child: const Text('Cancelar', textAlign: TextAlign.center),
-            )),
-            const SizedBox(width: 10),
-            Expanded(child: FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFE3C076), foregroundColor: const Color(0xFF01152E),
-                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-              ),
-              child: const Text('Justificar', textAlign: TextAlign.center),
-            )),
-          ]),
-        ],
-      ),
-    );
+    setState(() => _detalleDeslizado = null);
 
-    if (confirmar != true) return;
+    final confirmar = await mostrarDialogoConfirmacion(context,
+      titulo: 'Justificar falta', principal: widget.nombre,
+      secundario: '${widget.semestre}° ${widget.grupo}',
+      detalle: _fechaVisible(detalle.fechaClase),
+      aviso: 'La falta se marcará como justificada.',
+      accion: 'Justificar', icono: Icons.assignment_turned_in_outlined);
+
+    if (!mounted || confirmar != true || guardandoJustificacion) return;
 
     setState(() {
       guardandoJustificacion = true;
     });
 
-    final registrosSesion = await LocalStorage.obtenerRegistrosPorSesion(
-      detalle.sessionId,
-      docenteId: docenteId,
-    );
-
-    final yaTieneRegistro = registrosSesion.any((r) => r.curp == widget.curp);
-
-    if (yaTieneRegistro) {
-      if (!mounted) return;
-      setState(() {
-        guardandoJustificacion = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('El alumno ya tiene registro en esta sesión'),
-        ),
+    try {
+      if (await AuthService.obtenerDocenteIdInt() != docenteId) {
+        throw StateError('La sesión cambió.');
+      }
+      final registrosSesion = await LocalStorage.obtenerRegistrosPorSesion(
+        detalle.sessionId,
+        docenteId: docenteId,
       );
+
+      if (!registrosSesion.any(esRegistroValido)) {
+        throw StateError('La sesión ya no está disponible.');
+      }
+      final yaTieneRegistro = registrosSesion.any((r) => esRegistroValido(r) &&
+          normalizarCurp(r.curp) == normalizarCurp(widget.curp));
+
+      if (yaTieneRegistro) {
+        if (!mounted) return;
+        setState(() {
+          guardandoJustificacion = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('El alumno ya tiene registro en esta sesión'),
+          ),
+        );
+        await cargar();
+        return;
+      }
+
+      final ahora = DateTime.now();
+      final referencia = detalle.referencia;
+
+      final registro = RegistroAsistencia(
+        idRegistro: _generarIdRegistro(),
+        sessionId: detalle.sessionId,
+        plantel: referencia.plantel,
+        nombre: widget.nombre,
+        matricula: widget.matricula,
+        semestre: referencia.semestre,
+        grupo: referencia.grupo,
+        turno: referencia.turno,
+        modalidad: referencia.modalidad,
+        curp: widget.curp,
+        materiaClave: referencia.materiaClave,
+        materiaNombre: referencia.materiaNombre,
+        tipoRegistro: 'justificada',
+        fechaClase: referencia.fechaClase,
+        fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
+        codigo: 'JUSTIFICACION_MANUAL',
+        parcial: referencia.parcial,
+        docenteId: docenteId,
+        grupoDocenteId: widget.grupoDocenteId ?? referencia.grupoDocenteId,
+      );
+
+      await LocalStorage.guardarRegistro(registro);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Falta justificada correctamente')),
+      );
+
       await cargar();
-      return;
+
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('No fue posible justificar la falta')));
+      }
+    } finally {
+      if (mounted) setState(() => guardandoJustificacion = false);
     }
-
-    final ahora = DateTime.now();
-    final referencia = detalle.referencia;
-
-    final registro = RegistroAsistencia(
-      idRegistro: _generarIdRegistro(),
-      sessionId: detalle.sessionId,
-      plantel: referencia.plantel,
-      nombre: widget.nombre,
-      matricula: widget.matricula,
-      semestre: referencia.semestre,
-      grupo: referencia.grupo,
-      turno: referencia.turno,
-      modalidad: referencia.modalidad,
-      curp: widget.curp,
-      materiaClave: referencia.materiaClave,
-      materiaNombre: referencia.materiaNombre,
-      tipoRegistro: 'justificada',
-      fechaClase: referencia.fechaClase,
-      fechaHoraEscaneo: UtilsFechas.fechaHora(ahora),
-      codigo: 'JUSTIFICACION_MANUAL',
-      parcial: referencia.parcial,
-      docenteId: docenteId,
-      grupoDocenteId: referencia.grupoDocenteId,
-    );
-
-    await LocalStorage.guardarRegistro(registro);
-
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Falta justificada correctamente')),
-    );
-
-    await cargar();
-
-    if (!mounted) return;
-    setState(() {
-      guardandoJustificacion = false;
-    });
   }
 
   Widget _resumenAlumno(String label, String value) {
@@ -310,6 +269,14 @@ class _DetalleAlumnoEstadisticaPageState
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
       );
+    }
+
+    if (_error) {
+      return Scaffold(appBar: AppBar(title: const Text('Detalle del alumno')),
+        body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('No fue posible consultar las asistencias'),
+          TextButton(onPressed: cargar, child: const Text('Reintentar')),
+        ])));
     }
 
     return Scaffold(
@@ -367,8 +334,10 @@ class _DetalleAlumnoEstadisticaPageState
                       const SizedBox(width: 8),
                       _resumenAlumno(
                         'Asis',
-                        '${totalAsistencias + totalJustificadas}',
+                        '$totalAsistencias',
                       ),
+                      const SizedBox(width: 8),
+                      _resumenAlumno('Just', '$totalJustificadas'),
                       const SizedBox(width: 8),
                       _resumenAlumno('Falt', '$totalFaltas'),
                       const SizedBox(width: 8),
@@ -396,7 +365,7 @@ class _DetalleAlumnoEstadisticaPageState
                       final color = _colorEstado(d.estado);
                       final esFalta = d.estado == 'Falta';
 
-                      return Container(
+                      final tarjeta = Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: Colors.white,
@@ -412,85 +381,208 @@ class _DetalleAlumnoEstadisticaPageState
                             ),
                           ],
                         ),
-                        child: Column(
+                        child: Row(
                           children: [
-                            Row(
-                              children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: color.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    _iconoEstado(d.estado),
-                                    color: color,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _fechaVisible(d.fechaClase),
-                                        style: const TextStyle(
-                                          color: Color(0xFF01152E),
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Hora de sesión: ${d.horaSesion}',
-                                        style: const TextStyle(
-                                          color: Color(0xFF5B6573),
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: color.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    d.estado,
-                                    style: TextStyle(
-                                      color: color,
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(_iconoEstado(d.estado), color: color),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _fechaVisible(d.fechaClase),
+                                    style: const TextStyle(
+                                      color: Color(0xFF01152E),
                                       fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Hora de sesión: ${d.horaSesion}',
+                                    style: const TextStyle(
+                                      color: Color(0xFF5B6573),
                                       fontSize: 12,
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                            if (esFalta) ...[
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton.icon(
-                                  onPressed: guardandoJustificacion
-                                      ? null
-                                      : () => _justificarFalta(d),
-                                  icon: const Icon(Icons.assignment_turned_in),
-                                  label: const Text('Justificar falta'),
+                            const SizedBox(width: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                d.estado,
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
                                 ),
                               ),
-                            ],
+                            ),
                           ],
+                        ),
+                      );
+
+                      if (!esFalta) {
+                        return tarjeta;
+                      }
+
+                      return _TarjetaJustificableDeslizable(
+                        key: ValueKey(d.sessionId),
+                        abierta: _detalleDeslizado == d.sessionId,
+                        habilitada: !guardandoJustificacion,
+                        alCambiar: (abierta) => setState(() {
+                          if (abierta) {
+                            _detalleDeslizado = d.sessionId;
+                          } else if (_detalleDeslizado == d.sessionId) {
+                            _detalleDeslizado = null;
+                          }
+                        }),
+                        alJustificar: () => _justificarFalta(d),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: guardandoJustificacion
+                              ? null
+                              : () {
+                                  if (_detalleDeslizado == d.sessionId) {
+                                    setState(() => _detalleDeslizado = null);
+                                  }
+                                },
+                          child: tarjeta,
                         ),
                       );
                     },
                   ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _TarjetaJustificableDeslizable extends StatefulWidget {
+  final bool abierta;
+  final bool habilitada;
+  final ValueChanged<bool> alCambiar;
+  final VoidCallback alJustificar;
+  final Widget child;
+
+  const _TarjetaJustificableDeslizable({
+    super.key,
+    required this.abierta,
+    required this.habilitada,
+    required this.alCambiar,
+    required this.alJustificar,
+    required this.child,
+  });
+
+  @override
+  State<_TarjetaJustificableDeslizable> createState() =>
+      _TarjetaJustificableDeslizableState();
+}
+
+class _TarjetaJustificableDeslizableState
+    extends State<_TarjetaJustificableDeslizable> {
+  static const double _anchoAccion = 108;
+  double? _arrastre;
+
+  @override
+  Widget build(BuildContext context) {
+    final distancia = _arrastre ?? (widget.abierta ? -_anchoAccion : 0.0);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(
+        children: [
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: _anchoAccion,
+            child: ExcludeSemantics(
+              excluding: !widget.abierta,
+              child: Center(
+                child: FilledButton.icon(
+                  onPressed: widget.habilitada && widget.abierta && _arrastre == null
+                      ? widget.alJustificar
+                      : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFE3C076),
+                    foregroundColor: const Color(0xFF01152E),
+                    disabledBackgroundColor: const Color(0xFFE3C076),
+                    disabledForegroundColor: const Color(0xFF01152E),
+                    minimumSize: const Size(88, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                  icon: const Icon(Icons.assignment_turned_in_outlined, size: 16),
+                  label: const Text('Justificar'),
+                ),
+              ),
+            ),
+          ),
+          AnimatedContainer(
+            duration: _arrastre == null ? const Duration(milliseconds: 180) : Duration.zero,
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(distancia, 0, 0),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: widget.habilitada
+                  ? () => widget.alCambiar(!widget.abierta)
+                  : null,
+              onHorizontalDragStart: widget.habilitada
+                  ? (_) {
+                      setState(() => _arrastre = widget.abierta ? -_anchoAccion : 0.0);
+                    }
+                  : null,
+              onHorizontalDragUpdate: widget.habilitada
+                  ? (d) {
+                      setState(() {
+                        _arrastre = ((_arrastre ?? distancia) + d.delta.dx)
+                            .clamp(-_anchoAccion, 0.0)
+                            .toDouble();
+                      });
+                    }
+                  : null,
+              onHorizontalDragEnd: widget.habilitada
+                  ? (d) {
+                      final velocidad = d.primaryVelocity ?? 0;
+                      final abrir = velocidad.abs() > 350
+                          ? velocidad < 0
+                          : (_arrastre ?? distancia).abs() >= _anchoAccion / 2;
+                      setState(() => _arrastre = null);
+                      widget.alCambiar(abrir);
+                    }
+                  : null,
+              onHorizontalDragCancel: widget.habilitada
+                  ? () {
+                      setState(() => _arrastre = null);
+                    }
+                  : null,
+              child: widget.child,
+            ),
           ),
         ],
       ),

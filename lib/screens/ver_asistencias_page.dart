@@ -6,6 +6,7 @@ import '../services/local_storage.dart';
 import '../services/auth_service.dart';
 import '../services/turno_helper.dart';
 import '../widgets/tarjeta_sesion.dart';
+import '../widgets/dialogo_eliminacion.dart';
 import 'detalle_sesion_page.dart';
 
 class VerAsistenciasPage extends StatefulWidget {
@@ -26,36 +27,6 @@ class _VerAsistenciasPageState extends State<VerAsistenciasPage> {
     super.initState();
     cargarSesiones();
   }
-
-  ButtonStyle _botonCancelarStyle() {
-  return FilledButton.styleFrom(
-    backgroundColor: const Color(0xFF01152E),
-    foregroundColor: Colors.white,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(14),
-    ),
-    minimumSize: const Size(110, 48),
-    textStyle: const TextStyle(
-      fontWeight: FontWeight.w600,
-      fontSize: 15,
-    ),
-  );
-}
-
-ButtonStyle _botonEliminarStyle() {
-  return FilledButton.styleFrom(
-    backgroundColor: const Color(0xFFE3C076),
-    foregroundColor: const Color(0xFF01152E),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(14),
-    ),
-    minimumSize: const Size(110, 48),
-    textStyle: const TextStyle(
-      fontWeight: FontWeight.w700,
-      fontSize: 15,
-    ),
-  );
-}
 
   Future<void> cambiarFechaSesion(
   _SesionResumen s,
@@ -228,33 +199,13 @@ ButtonStyle _botonEliminarStyle() {
   Future<void> eliminarSesion(
     _SesionResumen s,
   ) async {
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-        ),
-        title: const Text('Eliminar sesión'),
-        content: const Text(
-          'Esta acción eliminará la sesión y todos sus registros.',
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              style: _botonCancelarStyle(),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: _botonEliminarStyle(),
-              child: const Text('Eliminar'),
-            ),
-          ],
-      ),
-    );
+    final confirmar = await mostrarDialogoEliminacion(context,
+      titulo: 'Eliminar sesión', principal: s.grupo,
+      secundario: s.materiaNombre, detalle: s.fechaVisible,
+      aviso: 'Se eliminará la sesión y todos sus registros.',
+      escribirEliminar: false);
 
-    if (confirmar != true) return;
+    if (!mounted || confirmar != true) return;
 
     await LocalStorage.eliminarSesionYRegistros(
       s.sessionId,

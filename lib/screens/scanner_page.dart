@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../widgets/dialogo_eliminacion.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -1127,35 +1129,23 @@ Future<void> cambiarMateriaSesion() async {
   }
 
   Future<bool> confirmarSalida() async {
-    final salir = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: const Text(
-          'Guardar sesión',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF01152E),
-          ),
-        ),
-        content: const Text(
-          '¿Desea guardar y finalizar la sesión? Los registros no se perderán.',
-          style: TextStyle(color: Color(0xFF5B6573), fontSize: 15),
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            style: _secondaryDialogButtonStyle(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: _primaryDialogButtonStyle(),
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+    final asignacion = grupoSeleccionado;
+    final grupo = asignacion == null
+        ? grupoSesion
+        : '${asignacion.semestre}° ${asignacion.grupo}';
+    final materia = asignacion?.materiaNombre ?? sesion?.materiaNombre ?? materiaSesion;
+    final total = registrosSesion.length;
+    final resumen = total == 1 ? '1 registro' : '$total registros';
+
+    final salir = await mostrarDialogoConfirmacion(
+      context,
+      titulo: 'Guardar sesión',
+      principal: grupo.isEmpty ? 'Sesión de clase' : grupo,
+      secundario: materia.isEmpty ? null : materia,
+      detalle: resumen,
+      aviso: 'Se cerrará la pantalla de captura.',
+      accion: 'Guardar',
+      icono: Icons.save_outlined,
     );
 
     return salir ?? false;
@@ -1194,7 +1184,7 @@ Future<void> cambiarMateriaSesion() async {
       mostrandoGuardado = true;
     });
 
-    await Future.delayed(const Duration(milliseconds: 900));
+    await Future.delayed(const Duration(milliseconds: 1700));
 
     if (!mounted) return;
 
@@ -1286,38 +1276,12 @@ Future<void> cambiarMateriaSesion() async {
   Future<void> eliminarRegistroSesion(RegistroAsistencia registro) async {
     final messenger = ScaffoldMessenger.of(context);
 
-    final confirmacion = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: const Text(
-          'Eliminar registro',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF01152E),
-          ),
-        ),
-        content: Text(
-          '¿Deseas eliminar el registro de: ${registro.nombre}?',
-          style: const TextStyle(color: Color(0xFF5B6573), fontSize: 15),
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            style: _secondaryDialogButtonStyle(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: _primaryDialogButtonStyle(),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
-    );
+    final confirmacion = await mostrarDialogoEliminacion(context,
+      titulo: 'Eliminar registro', principal: registro.nombre,
+      secundario: registro.materiaNombre, aviso: 'Se eliminará el registro de esta sesión.',
+      escribirEliminar: false);
 
-    if (confirmacion != true) return;
+    if (!mounted || confirmacion != true) return;
 
     await LocalStorage.eliminarRegistroPorId(registro.idRegistro, docenteId: docenteId);
 
@@ -1503,13 +1467,6 @@ Future<void> cambiarMateriaSesion() async {
   }
 
   Future<void> _procesarCodigo(String codigo) async {
-    if (codigo == ultimoCodigo) {
-      activarBordeFeedback(Colors.orange);
-      mostrarOverlay(EstadoEscaneo.duplicado, 'Alumno ya registrado');
-      await Future.wait([SonidoService.sonidoError(), SonidoService.vibrar()]);
-      return;
-    }
-
     final asignacion = grupoSeleccionado;
     if (asignacion == null || asignacion.id == null) {
       mostrarOverlay(EstadoEscaneo.error, 'Selecciona un grupo antes de escanear');
@@ -1815,42 +1772,85 @@ Future<void> cambiarMateriaSesion() async {
   Widget _overlayGuardado() {
     if (!mostrandoGuardado) return const SizedBox.shrink();
 
+    final total = registrosSesion.length;
+    final resumen = total == 1 ? '1 registro guardado' : '$total registros guardados';
     return Container(
       color: Colors.black.withValues(alpha: 0.35),
-      child: Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          decoration: BoxDecoration(
-            color: const Color(0xFF01152E),
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: const Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.check_circle,
-                size: 72,
-                color: Color(0xFFE3C076),
-              ),
-              SizedBox(height: 14),
-              Text(
-                'Sesión guardada',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(20),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0.0, end: 1.0),
+        duration: const Duration(milliseconds: 1600),
+        builder: (context, t, _) {
+          final entrada = (t / 0.23).clamp(0.0, 1.0).toDouble();
+          final escala = 0.72 + 0.28 * Curves.easeOutBack.transform(entrada);
+          final sello = ((t - 0.10) / 0.32).clamp(0.0, 1.0).toDouble();
+          final destello = ((t - 0.19) / 0.48).clamp(0.0, 1.0).toDouble();
+          final texto = ((t - 0.20) / 0.22).clamp(0.0, 1.0).toDouble();
+          return Opacity(
+            opacity: entrada,
+            child: Transform.translate(
+              offset: Offset(0, 20 * (1 - entrada)),
+              child: Transform.scale(
+                scale: escala,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 300),
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(colors: [Color(0xFF01152E), Color(0xFF17325C)]),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: const Color(0xFFE3C076).withValues(alpha: 0.55)),
+                    boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.24), blurRadius: 20, offset: const Offset(0, 8))],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 112, height: 100,
+                        child: Stack(alignment: Alignment.center, children: [
+                          if (destello > 0 && destello < 1)
+                            Opacity(
+                              opacity: (1 - destello),
+                              child: Container(width: 54 + 46 * destello, height: 54 + 46 * destello,
+                                decoration: BoxDecoration(shape: BoxShape.circle,
+                                  border: Border.all(color: const Color(0xFFE3C076), width: 2))),
+                            ),
+                          if (destello > 0 && destello < 1)
+                            for (var i = 0; i < 8; i++)
+                              Transform.translate(
+                                offset: Offset(math.cos(i * math.pi / 4) * (28 + 22 * destello),
+                                  math.sin(i * math.pi / 4) * (28 + 17 * destello)),
+                                child: Opacity(opacity: 1 - destello,
+                                  child: Icon(Icons.auto_awesome, size: 8 + 5 * (1 - destello), color: const Color(0xFFE3C076))),
+                              ),
+                          Transform.scale(
+                            scale: Curves.easeOutBack.transform(sello),
+                            child: const CircleAvatar(radius: 29, backgroundColor: Color(0xFFE3C076),
+                              child: Icon(Icons.check_rounded, color: Color(0xFF01152E), size: 38)),
+                          ),
+                        ]),
+                      ),
+                      Opacity(opacity: texto, child: Transform.translate(
+                        offset: Offset(0, 8 * (1 - texto)),
+                        child: Column(children: [
+                          const Text('Sesión guardada', textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 4),
+                          Text(resumen, textAlign: TextAlign.center,
+                            style: const TextStyle(color: Color(0xFFD1D9E3), fontSize: 13)),
+                        ]),
+                      )),
+                      const SizedBox(height: 16),
+                      ClipRRect(borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(value: ((t - 0.35) / 0.65).clamp(0.0, 1.0).toDouble(),
+                          minHeight: 3, backgroundColor: Colors.white12, color: const Color(0xFFE3C076))),
+                    ],
+                  ),
                 ),
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

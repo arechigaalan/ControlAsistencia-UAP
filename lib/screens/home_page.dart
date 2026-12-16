@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/dialogo_eliminacion.dart';
 import '../services/local_storage.dart';
 import '../services/grupo_academico_catalogo.dart';
 import 'configurar_grupos_page.dart';
@@ -395,101 +396,10 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> borrarRegistros() async {
     if (!revisadoConfig || docenteId <= 0 || _borrandoDatos || !_hayDatosParaBorrar) return;
-    String textoConfirmacion = '';
-    bool habilitarBoton = false;
-    final confirmacion = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              scrollable: true,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(22),
-              ),
-              title: const Text(
-                'Borrar registros',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF01152E),
-                ),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Se eliminarán todas tus asistencias, sesiones de clase, grupos y padrones. Tu sesión de acceso permanecerá abierta.\n'
-                      'Esta acción no se puede deshacer.\n\n'
-                      'Escribe ELIMINAR para continuar.',
-                      style: TextStyle(color: Color(0xFF5B6573), fontSize: 15),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      autofocus: true,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => FocusScope.of(dialogContext).unfocus(),
-                      onChanged: (value) {
-                        textoConfirmacion = value;
-
-                        final nuevoEstado =
-                            textoConfirmacion.trim().toUpperCase() == 'ELIMINAR';
-
-                        if (nuevoEstado != habilitarBoton) {
-                          setDialogState(() {
-                            habilitarBoton = nuevoEstado;
-                          });
-                        }
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Confirmación',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                  ],
-                ),
-              ),
-              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-              actions: [Row(children: [
-                Expanded(child: FilledButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF01152E),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    minimumSize: const Size(0, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: const Text('Cancelar', textAlign: TextAlign.center),
-                )),
-                const SizedBox(width: 10),
-                Expanded(child: FilledButton(
-                  onPressed: habilitarBoton
-                      ? () => Navigator.of(dialogContext).pop(true)
-                      : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFE3C076),
-                    foregroundColor: const Color(0xFF01152E),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    minimumSize: const Size(0, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: const Text('Eliminar', textAlign: TextAlign.center),
-                )),
-              ])],
-            );
-          },
-        );
-      },
-    );
+    final confirmacion = await mostrarDialogoEliminacion(context,
+      titulo: 'Borrar registros', principal: 'Todos tus datos académicos',
+      secundario: '$totalSesiones sesiones · $totalRegistros registros',
+      detalle: 'Incluye grupos y padrones');
     if (!mounted || confirmacion != true || _borrandoDatos) return;
     setState(() => _borrandoDatos = true);
     try {
@@ -623,8 +533,8 @@ class _HomePageState extends State<HomePage> {
               icon: Icons.bar_chart,
               title: 'Ver estadísticas por grupo',
               subtitle:
-                  'Consultar asistencias, faltas y porcentajes por parcial.',
-              onTap: hayRegistros ? irEstadisticas : null,
+                  'Consultar alumnos, asistencias y faltas por parcial.',
+              onTap: revisadoConfig && !_borrandoDatos && _hayDatosParaBorrar ? irEstadisticas : null,
             ),
             const SizedBox(height: 12),
             _HomeActionCard(

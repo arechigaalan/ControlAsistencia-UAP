@@ -7,6 +7,7 @@ import '../services/auth_service.dart';
 import '../services/grupo_academico_catalogo.dart';
 import '../services/local_storage.dart';
 import '../services/materias_service.dart';
+import '../widgets/dialogo_eliminacion.dart';
 
 class ConfigurarGruposPage extends StatefulWidget {
   const ConfigurarGruposPage({super.key});
@@ -91,71 +92,32 @@ class _ConfigurarGruposPageState extends State<ConfigurarGruposPage> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Grupo guardado correctamente')));
   }
 
+  Future<void> _editar(GrupoDocente original) async {
+    if (_ocupado || _cargando || _errorCatalogo != null || original.id == null) return;
+    final guardado = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _FormularioGrupoPage(
+        docenteId: _docenteId, catalogo: _catalogo, original: original,
+        guardar: (grupo) async {
+          if (await AuthService.obtenerDocenteIdInt() != _docenteId) {
+            return 'La sesión cambió. Vuelve a ingresar.';
+          }
+          return LocalStorage.actualizarGrupoDocente(original.id!, grupo);
+        },
+      )),
+    );
+    if (!mounted || guardado != true) return;
+    await _cargar();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Grupo actualizado')));
+  }
+
   Future<void> _quitar(GrupoDocente grupo) async {
     if (_ocupado || grupo.id == null) return;
-    final confirmar = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        bool habilitado = false;
-        return StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
-          scrollable: true,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text('Eliminar grupo'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${grupo.materiaNombre} · ${grupo.semestre}° ${grupo.grupo}\n'
-                  'Plantel ${grupo.plantel} · ${grupo.turno}'),
-              const SizedBox(height: 12),
-              const Text('Se retirará esta asignación y se desactivará su padrón. '
-                  'Las asistencias anteriores se conservarán.\n\n'
-                  'Escribe ELIMINAR para continuar.'),
-              const SizedBox(height: 14),
-              TextField(
-                textCapitalization: TextCapitalization.characters,
-                autocorrect: false,
-                textInputAction: TextInputAction.done,
-                onChanged: (value) => setDialogState(() {
-                  habilitado = value.trim().toUpperCase() == 'ELIMINAR';
-                }),
-                onSubmitted: (_) => FocusScope.of(ctx).unfocus(),
-                decoration: const InputDecoration(
-                  labelText: 'Confirmación',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-          actions: [Row(children: [
-            Expanded(child: FilledButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF01152E), foregroundColor: Colors.white,
-                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              child: const Text('Cancelar', textAlign: TextAlign.center),
-            )),
-            const SizedBox(width: 10),
-            Expanded(child: FilledButton(
-              onPressed: habilitado ? () => Navigator.pop(ctx, true) : null,
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFE3C076), foregroundColor: const Color(0xFF01152E),
-                minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 6),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-              ),
-              child: const Text('Eliminar', textAlign: TextAlign.center),
-            )),
-          ])],
-        ));
-      },
-    );
+    final confirmar = await mostrarDialogoEliminacion(context,
+      titulo: 'Eliminar grupo', principal: '${grupo.semestre}° ${grupo.grupo}',
+      secundario: grupo.materiaNombre, detalle: 'Plantel ${grupo.plantel} · ${grupo.turno}',
+      aviso: 'Se retirará el grupo. Sus asistencias anteriores se conservarán.',
+      irreversible: false);
     if (!mounted || confirmar != true || _ocupado) return;
     setState(() => _ocupado = true);
     try {
@@ -197,7 +159,7 @@ class _ConfigurarGruposPageState extends State<ConfigurarGruposPage> {
                 TextButton(onPressed: _cargar, child: const Text('Reintentar')),
               ]),
             )),
-            Text('Configura los grupos y las materias que impartes.', style: Theme.of(context).textTheme.bodyMedium),
+            Text('Configura un grupo por cada materia que impartes.', style: Theme.of(context).textTheme.bodyMedium),
             const SizedBox(height: 12),
             if (_grupos.isEmpty) const Padding(
               padding: EdgeInsets.symmetric(vertical: 48, horizontal: 12),
@@ -215,8 +177,13 @@ class _ConfigurarGruposPageState extends State<ConfigurarGruposPage> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 leading: const CircleAvatar(child: Icon(Icons.groups_outlined)),
                 title: Text(grupo.materiaNombre, style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text('${grupo.semestre}° ${grupo.grupo} · ${grupo.turno}\nPlantel ${grupo.plantel} · ${grupo.modalidad}\nPlan ${grupo.plan}${GrupoAcademicoCatalogo.turnos(grupo.plantel, grupo.modalidad).contains(grupo.turno) ? '' : '\nTurno no válido: retira y vuelve a configurar este grupo.'}'),
-                trailing: IconButton(tooltip: 'Quitar grupo', icon: const Icon(Icons.delete_outline), onPressed: _ocupado ? null : () => _quitar(grupo)),
+                subtitle: Text('${grupo.semestre}° ${grupo.grupo} · ${grupo.turno}\nPlantel ${grupo.plantel} · ${grupo.modalidad}\nPlan ${grupo.plan}${GrupoAcademicoCatalogo.turnos(grupo.plantel, grupo.modalidad).contains(grupo.turno) ? '' : '\nTurno no válido: edita el grupo.'}'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: 'Editar grupo', icon: const Icon(Icons.edit_outlined, color: Color(0xFF01152E)),
+                    onPressed: puedeAgregar ? () => _editar(grupo) : null),
+                  IconButton(tooltip: 'Quitar grupo', icon: const Icon(Icons.delete_outline, color: Color(0xFFB42318)),
+                    onPressed: _ocupado ? null : () => _quitar(grupo)),
+                ]),
               ),
             ),
           ],
@@ -229,7 +196,8 @@ class _FormularioGrupoPage extends StatefulWidget {
   final int docenteId;
   final List<Materia> catalogo;
   final Future<String?> Function(GrupoDocente) guardar;
-  const _FormularioGrupoPage({required this.docenteId, required this.catalogo, required this.guardar});
+  final GrupoDocente? original;
+  const _FormularioGrupoPage({required this.docenteId, required this.catalogo, required this.guardar, this.original});
 
   @override
   State<_FormularioGrupoPage> createState() => _FormularioGrupoPageState();
@@ -244,6 +212,21 @@ class _FormularioGrupoPageState extends State<_FormularioGrupoPage> {
   String? _materiaClave;
   bool _guardando = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final original = widget.original;
+    if (original == null) return;
+    _plantel = original.plantel;
+    _modalidad = _modalidades.contains(original.modalidad) ? original.modalidad :
+        (_modalidades.length == 1 ? _modalidades.first : null);
+    _turno = _turnos.contains(original.turno) ? original.turno :
+        (_turnos.length == 1 ? _turnos.first : null);
+    _semestre = original.semestre;
+    _grupo.text = original.grupo;
+    _materiaClave = original.materiaClave;
+  }
 
   String? get _plan => GrupoAcademicoCatalogo.plan(_modalidad, _semestre);
   List<String> get _modalidades => GrupoAcademicoCatalogo.modalidades(_plantel);
@@ -304,6 +287,15 @@ class _FormularioGrupoPageState extends State<_FormularioGrupoPage> {
       turno: _turno!, semestre: _semestre!, grupo: _grupo.text,
       materiaClave: materia.clave, materiaNombre: materia.nombre, plan: _plan!,
     );
+    if (widget.original != null) {
+      FocusScope.of(context).unfocus();
+      final confirmar = await mostrarDialogoConfirmacion(context,
+        titulo: 'Guardar cambios', principal: '${grupo.semestre}° ${grupo.grupo}',
+        secundario: grupo.materiaNombre, detalle: 'Plantel ${grupo.plantel} · ${grupo.turno}',
+        aviso: 'Se actualizarán también sus sesiones y asistencias.',
+        accion: 'Guardar', icono: Icons.edit_outlined);
+      if (!mounted || confirmar != true || _guardando) return;
+    }
     setState(() { _guardando = true; _error = null; });
     try {
       final error = await widget.guardar(grupo);
@@ -434,7 +426,7 @@ class _FormularioGrupoPageState extends State<_FormularioGrupoPage> {
       canPop: !_guardando,
       child: Scaffold(
         backgroundColor: const Color(0xFFF5F7FA),
-        appBar: AppBar(title: const Text('Agregar grupo')),
+        appBar: AppBar(title: Text(widget.original == null ? 'Agregar grupo' : 'Editar grupo')),
         body: SafeArea(child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
@@ -444,14 +436,14 @@ class _FormularioGrupoPageState extends State<_FormularioGrupoPage> {
                 gradient: const LinearGradient(colors: [_azul, Color(0xFF17325C)]),
                 borderRadius: BorderRadius.circular(20),
               ),
-              child: const Row(children: [
+              child: Row(children: [
                 CircleAvatar(radius: 24, backgroundColor: _dorado,
-                  child: Icon(Icons.group_add_outlined, color: _azul, size: 26)),
-                SizedBox(width: 14),
+                  child: Icon(widget.original == null ? Icons.group_add_outlined : Icons.edit_outlined, color: _azul, size: 26)),
+                const SizedBox(width: 14),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Nueva asignación', style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 5),
-                  Text('Configura dónde y a qué grupo impartes la materia.', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  Text(widget.original == null ? 'Nueva asignación' : 'Editar asignación', style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 5),
+                  Text(widget.original == null ? 'Configura dónde y a qué grupo impartes la materia.' : 'Corrige los datos sin perder las asistencias.', style: const TextStyle(color: Colors.white70, fontSize: 13)),
                 ])),
               ]),
             ),
@@ -506,7 +498,7 @@ class _FormularioGrupoPageState extends State<_FormularioGrupoPage> {
               minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15))),
             onPressed: _valido ? _guardar : null,
             icon: _guardando ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.check_circle_outline),
-            label: Text(_guardando ? 'Guardando...' : 'Guardar grupo'),
+            label: Text(_guardando ? 'Guardando...' : widget.original == null ? 'Guardar grupo' : 'Guardar cambios'),
           ),
         )),
       ),

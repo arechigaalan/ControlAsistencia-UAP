@@ -7,6 +7,7 @@ import '../models/grupo_docente.dart';
 import '../models/materia.dart';
 import '../models/padron_alumno.dart';
 import '../models/registro_asistencia.dart';
+import '../models/resumen_asistencia_grupo.dart';
 import '../models/session_data.dart';
 import 'database_service.dart';
 
@@ -223,43 +224,60 @@ class LocalStorage {
     return (rows.first['value'] ?? '').toString();
   }
 
+  /// La identidad, el padrón y el registro se guardan en una sola transacción.
   static Future<void> guardarRegistro(RegistroAsistencia registro) async {
     final db = await DatabaseService.database;
-
-    await db.insert(
-      'registros',
-      registro.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-
-    await db.insert(
-      'alumnos',
-      {
-        'curp': registro.curp.trim().toUpperCase(),
+    final curp = registro.curp.trim().toUpperCase();
+    final identificador = registro.matricula.trim();
+    await db.transaction((txn) async {
+      bool incorporar = false;
+      if (registro.grupoDocenteId > 0) {
+        final grupos = await txn.query('grupos_docente',
+          where: 'id = ? AND docente_id = ?',
+          whereArgs: [registro.grupoDocenteId, registro.docenteId], limit: 1);
+        if (grupos.isEmpty || registro.docenteId <= 0 || curp.isEmpty) {
+          throw StateError('Asignación o identidad inválida.');
+        }
+        incorporar = grupos.first['activo'] == 1;
+      }
+      await txn.insert('alumnos', {
+        'curp': curp,
         'nombre': registro.nombre,
-        'matricula': registro.matricula,
-        'identificador': registro.matricula,
+        'matricula': identificador,
+        'identificador': identificador,
         'plantel': registro.plantel,
         'semestre': registro.semestre,
         'grupo': registro.grupo,
         'turno': registro.turno,
         'modalidad': registro.modalidad,
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      // Una credencial antigua de aspirante nunca reemplaza una matrícula.
+      await txn.rawUpdate('''UPDATE alumnos SET nombre = ?,
+        matricula = CASE WHEN length(?) = 8 OR length(matricula) <> 8
+          THEN CASE WHEN ? <> '' THEN ? ELSE matricula END ELSE matricula END,
+        identificador = CASE WHEN length(?) = 8 OR length(identificador) <> 8
+          THEN CASE WHEN ? <> '' THEN ? ELSE identificador END ELSE identificador END
+        WHERE curp = ?''', [registro.nombre, identificador, identificador,
+          identificador, identificador, identificador, identificador, curp]);
+      await txn.insert('registros', {...registro.toMap(), 'curp': curp},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+      if (incorporar) {
+        await _incorporarPadron(txn, registro.docenteId, registro.grupoDocenteId,
+          curp, DateTime.now().toIso8601String());
+      }
+    });
+  }
 
-    await db.update(
-      'alumnos',
-      {
-        'nombre': registro.nombre,
-        if (registro.matricula.isNotEmpty) ...{
-          'matricula': registro.matricula,
-          'identificador': registro.matricula,
-        },
-      },
-      where: 'curp = ?',
-      whereArgs: [registro.curp.trim().toUpperCase()],
-    );
+  static Future<void> _incorporarPadron(DatabaseExecutor db, int docenteId,
+      int grupoId, String curp, String fecha) async {
+    await db.insert('padron_grupo_materia', {
+      'docente_id': docenteId, 'grupo_docente_id': grupoId, 'curp': curp,
+      'activo': 1, 'fecha_alta': fecha, 'fecha_baja': null,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.update('padron_grupo_materia', {
+      'activo': 1, 'fecha_baja': null,
+    }, where: 'docente_id = ? AND grupo_docente_id = ? AND curp = ? AND activo = 0',
+      whereArgs: [docenteId, grupoId, curp]);
   }
 
   /// Repara registros históricos que quedaron con docente_id = 0 cuando
@@ -635,6 +653,9 @@ static Future<void> actualizarMateriaSesionYRegistros({
 }) async {
   final db = await DatabaseService.database;
   await db.transaction((txn) async {
+    final anteriores = docenteId == null ? <Map<String, Object?>>[] :
+      await txn.query('registros', where: 'session_id = ? AND docente_id = ?',
+        whereArgs: [sessionId, docenteId]);
     await txn.update('sesiones', {
       'materia_clave': materiaClave,
       'materia_nombre': materiaNombre,
@@ -649,6 +670,9 @@ static Future<void> actualizarMateriaSesionYRegistros({
       'fecha_sincronizacion': null,
     }, where: docenteId == null ? 'session_id = ?' : 'session_id = ? AND docente_id = ?',
        whereArgs: docenteId == null ? [sessionId] : [sessionId, docenteId]);
+    if (docenteId != null && grupoDocenteId != null) {
+      await _reconciliarCambioMateria(txn, docenteId, anteriores, grupoDocenteId);
+    }
   });
 }
 
@@ -759,6 +783,14 @@ static Future<void> eliminarGrupoMateria({
       }
     }
 
+    await txn.rawDelete('''DELETE FROM padron_grupo_materia
+      WHERE docente_id = ? AND grupo_docente_id IN (
+        SELECT id FROM grupos_docente WHERE docente_id = ? AND plantel = ?
+        AND semestre = ? AND grupo = ? AND turno = ? AND modalidad = ? AND materia_clave = ?
+      )''', [docenteId, docenteId, plantel.replaceFirst(RegExp(r'^Plantel '), ''),
+      semestre, grupo, turno == '1' ? 'Matutino' : turno == '2' ? 'Vespertino' : turno == '4' ? 'Sabatino' : turno,
+      modalidad == 'E' ? 'Escolarizado' : modalidad == 'S' ? 'Semiescolarizado' : modalidad, materiaClave]);
+
     await txn.rawDelete('''
       DELETE FROM alumnos
       WHERE curp NOT IN (SELECT DISTINCT curp FROM registros)
@@ -841,6 +873,9 @@ static Future<int> actualizarMateriaGrupo({
         materiaClaveNueva], limit: 1);
     final nuevoGrupoId = coincidencias.isEmpty ? 0 : (coincidencias.first['id'] as int);
 
+    final anteriores = await txn.query('registros',
+      where: 'docente_id = ? AND plantel = ? AND semestre = ? AND grupo = ? AND turno = ? AND modalidad = ? AND materia_clave = ?',
+      whereArgs: [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClaveActual]);
     final registrosActualizados = await txn.update(
       'registros',
       {
@@ -880,6 +915,7 @@ static Future<int> actualizarMateriaGrupo({
       [materiaClaveNueva, materiaNombreNueva, nuevoGrupoId, ...sessionIds, docenteId],
     );
 
+    await _reconciliarCambioMateria(txn, docenteId, anteriores, nuevoGrupoId);
     return registrosActualizados;
   });
 }
@@ -949,6 +985,22 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
   String? materiaClave,
 }) async {
   final db = await DatabaseService.database;
+  if (materiaClave != null && docenteId > 0) {
+    final grupos = await db.query('grupos_docente',
+      where: 'docente_id = ? AND activo = 1 AND plantel = ? AND semestre = ? AND grupo = ? AND turno = ? AND modalidad = ? AND materia_clave = ?',
+      whereArgs: [docenteId, plantel.replaceFirst(RegExp(r'^Plantel '), ''), semestre,
+        grupo, turno == '1' ? 'Matutino' : turno == '2' ? 'Vespertino' : turno == '4' ? 'Sabatino' : turno,
+        modalidad == 'E' ? 'Escolarizado' : modalidad == 'S' ? 'Semiescolarizado' : modalidad, materiaClave], limit: 1);
+    if (grupos.isNotEmpty) {
+      final padron = await obtenerPadronGrupoMateria(docenteId: docenteId,
+        grupoDocenteId: grupos.first['id'] as int);
+      return padron.map((p) => <String, dynamic>{
+        'curp': p.curp, 'nombre': p.alumno?.nombre ?? '',
+        'matricula': p.alumno?.identificador ?? '', 'plantel': plantel,
+        'semestre': semestre, 'grupo': grupo, 'turno': turno, 'modalidad': modalidad,
+      }).toList();
+    }
+  }
   return db.rawQuery(
     '''
     SELECT DISTINCT curp, nombre, matricula, plantel, semestre, grupo, turno, modalidad
@@ -969,6 +1021,47 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
   // =========================
   // ESTADÍSTICAS
   // =========================
+
+  /// Lee el padrón y todos los registros de una asignación en la misma
+  /// transacción. La pantalla y las exportaciones comparten el resultado.
+  static Future<ResumenAsistenciaGrupo> obtenerResumenAsistenciaGrupo({
+    required int docenteId, int? grupoDocenteId,
+    required String plantel, required String semestre, required String grupo,
+    required String turno, required String modalidad, required String materiaClave,
+    int? parcial,
+  }) async {
+    if (docenteId <= 0) throw ArgumentError('Docente inválido');
+    final db = await DatabaseService.database;
+    return db.transaction((txn) async {
+      final padron = <Map<String, dynamic>>[];
+      final List<Map<String, Object?>> rows;
+      const validos = "LOWER(TRIM(tipo_registro)) IN ('asistencia', 'justificada') "
+          "AND TRIM(curp) <> '' AND TRIM(session_id) <> '' AND parcial BETWEEN 1 AND 5";
+      if (grupoDocenteId != null && grupoDocenteId > 0) {
+        final asignacion = await _grupoPropio(txn, docenteId, grupoDocenteId);
+        await _recuperarPadron(txn, asignacion);
+        padron.addAll(await txn.rawQuery('''
+          SELECT p.curp, a.nombre,
+            COALESCE(NULLIF(a.identificador, ''), a.matricula) AS matricula
+          FROM padron_grupo_materia p JOIN alumnos a ON a.curp = p.curp
+          WHERE p.docente_id = ? AND p.grupo_docente_id = ?
+          ${asignacion.activo ? 'AND p.activo = 1' : ''}
+          ''', [docenteId, grupoDocenteId]));
+        rows = await txn.query('registros',
+          where: '($_filtroRegistrosPadron) AND $validos',
+          whereArgs: _argsRegistrosPadron(asignacion));
+      } else {
+        rows = await txn.query('registros', where: '''docente_id = ?
+          AND COALESCE(grupo_docente_id, 0) = 0 AND plantel = ? AND semestre = ?
+          AND grupo = ? AND turno = ? AND modalidad = ? AND materia_clave = ?
+          AND $validos''', whereArgs: [docenteId, plantel, semestre, grupo,
+          turno, modalidad, materiaClave]);
+      }
+      return ResumenAsistenciaGrupo.calcular(
+        registros: rows.map(RegistroAsistencia.fromMap).toList(),
+        padron: padron, parcial: parcial);
+    });
+  }
 
   static Future<List<Map<String, dynamic>>> obtenerGruposDetectados({required int docenteId}) async {
     final db = await DatabaseService.database;
@@ -992,31 +1085,9 @@ static Future<List<Map<String, dynamic>>> obtenerAlumnosBasePorGrupo({
     required String modalidad,
     required String materiaClave,
   }) async {
-    final db = await DatabaseService.database;
-
-    return db.rawQuery(
-      '''
-      SELECT DISTINCT
-        curp,
-        nombre,
-        matricula,
-        plantel,
-        semestre,
-        grupo,
-        turno,
-        modalidad
-      FROM registros
-      WHERE docente_id = ?
-        AND plantel = ?
-        AND semestre = ?
-        AND grupo = ?
-        AND turno = ?
-        AND modalidad = ?
-        AND materia_clave = ?
-      ORDER BY nombre ASC
-      ''',
-      [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave],
-    );
+    return obtenerAlumnosBasePorGrupo(docenteId: docenteId, plantel: plantel,
+      semestre: semestre, grupo: grupo, turno: turno, modalidad: modalidad,
+      materiaClave: materiaClave);
   }
 
 static Future<void> eliminarSesionYRegistros(String sessionId) async {
@@ -1294,6 +1365,76 @@ static Future<int> contarRegistrosSincronizados() async {
     );
   }
 
+  /// Corrige una asignación sin crear otra ni perder el vínculo del padrón.
+  /// No fusiona grupos activos, retirados ni historiales independientes.
+  static Future<String?> actualizarGrupoDocente(int grupoId, GrupoDocente nuevo) async {
+    final db = await DatabaseService.database;
+    return db.transaction<String?>((txn) async {
+      final anterior = await _grupoPropio(txn, nuevo.docenteId, grupoId);
+      if (!anterior.activo) return 'El grupo ya no está activo.';
+      final coincidencias = await txn.query('grupos_docente', columns: ['id'],
+        where: '''docente_id = ? AND id <> ? AND plantel = ? AND modalidad = ?
+          AND turno = ? AND semestre = ? AND grupo = ? AND materia_clave = ?''',
+        whereArgs: [nuevo.docenteId, grupoId, nuevo.plantel, nuevo.modalidad,
+          nuevo.turno, nuevo.semestre, nuevo.grupo, nuevo.materiaClave], limit: 1);
+      if (coincidencias.isNotEmpty) {
+        return 'Ya existe esa asignación, incluso si fue retirada. No se fusionarán los grupos.';
+      }
+      final args = _argsRegistrosPadron(anterior);
+      final plantel = 'Plantel ${nuevo.plantel}';
+      final turno = nuevo.turno == 'Matutino' ? '1' : nuevo.turno == 'Vespertino' ? '2' : '4';
+      final modalidad = nuevo.modalidad == 'Escolarizado' ? 'E' : 'S';
+      final destino = [plantel, nuevo.semestre, nuevo.grupo, turno, modalidad, nuevo.materiaClave];
+      // El historial independiente no debe quedar mezclado con la asignación.
+      final otroHistorial = await txn.query('registros', columns: ['id_registro'],
+        where: '''docente_id = ? AND plantel = ? AND semestre = ? AND grupo = ?
+          AND turno = ? AND modalidad = ? AND materia_clave = ?
+          AND NOT COALESCE(($_filtroRegistrosPadron), 0)''',
+        whereArgs: [nuevo.docenteId, ...destino, ...args], limit: 1);
+      if (otroHistorial.isNotEmpty) return 'Ya existen registros de otra asignación con esos datos.';
+
+      // Las sesiones vinculadas incluyen las vacías. Para sesiones antiguas,
+      // solo se adopta una sesión si es propia y todos sus registros coinciden.
+      final sesiones = await txn.query('sesiones', columns: ['session_id'],
+        where: '''docente_id = ? AND (grupo_docente_id = ? OR
+          (COALESCE(grupo_docente_id, 0) = 0 AND session_id IN
+            (SELECT session_id FROM registros WHERE $_filtroRegistrosPadron)))''',
+        whereArgs: [nuevo.docenteId, grupoId, ...args]);
+      final ids = sesiones.map((r) => r['session_id'].toString()).toSet();
+      final registros = await txn.query('registros', columns: ['session_id'],
+        where: _filtroRegistrosPadron, whereArgs: args, distinct: true);
+      if (registros.any((r) => !ids.contains(r['session_id'].toString()))) {
+        return 'Hay sesiones de historial sin vínculo seguro. No se modificó el grupo.';
+      }
+      for (final id in ids) {
+        final fuera = await txn.query('registros', columns: ['id_registro'],
+          where: 'session_id = ? AND NOT COALESCE(($_filtroRegistrosPadron), 0)',
+          whereArgs: [id, ...args], limit: 1);
+        if (fuera.isNotEmpty) return 'Hay una sesión con registros de otra asignación.';
+      }
+      await txn.update('grupos_docente', {
+        'plantel': nuevo.plantel, 'modalidad': nuevo.modalidad, 'turno': nuevo.turno,
+        'semestre': nuevo.semestre, 'grupo': nuevo.grupo, 'materia_clave': nuevo.materiaClave,
+        'materia_nombre': nuevo.materiaNombre, 'plan': nuevo.plan,
+      }, where: 'id = ? AND docente_id = ?', whereArgs: [grupoId, nuevo.docenteId]);
+      await txn.update('registros', {
+        'plantel': plantel, 'semestre': nuevo.semestre, 'grupo': nuevo.grupo,
+        'turno': turno, 'modalidad': modalidad, 'materia_clave': nuevo.materiaClave,
+        'materia_nombre': nuevo.materiaNombre, 'grupo_docente_id': grupoId,
+        'sincronizado': 0, 'fecha_sincronizacion': null,
+      }, where: _filtroRegistrosPadron, whereArgs: args);
+      for (final id in ids) {
+        await txn.update('sesiones', {
+          'materia_clave': nuevo.materiaClave, 'materia_nombre': nuevo.materiaNombre,
+          'grupo_docente_id': grupoId,
+        }, where: 'session_id = ? AND docente_id = ?', whereArgs: [id, nuevo.docenteId]);
+      }
+      // El padrón mantiene sus IDs y la identidad global no se reescribe.
+      await txn.delete('app_state', where: 'key = ?', whereArgs: [_ultimoCodigoKey(nuevo.docenteId)]);
+      return null;
+    });
+  }
+
   static Future<List<GrupoDocente>> obtenerGruposDocente(
     int docenteId, {
     bool soloActivos = true,
@@ -1503,6 +1644,127 @@ static Future<int> contarRegistrosSincronizados() async {
     );
   }
 
+  static const _filtroRegistrosPadron = """docente_id = ? AND (
+    grupo_docente_id = ? OR (COALESCE(grupo_docente_id, 0) = 0
+      AND plantel = ? AND semestre = ? AND grupo = ? AND turno = ?
+      AND modalidad = ? AND materia_clave = ?))""";
+
+  static List<Object?> _argsRegistrosPadron(GrupoDocente grupo) => [
+    grupo.docenteId, grupo.id, 'Plantel ${grupo.plantel}', grupo.semestre,
+    grupo.grupo, grupo.turno == 'Matutino' ? '1' : grupo.turno == 'Vespertino' ? '2' : '4',
+    grupo.modalidad == 'Escolarizado' ? 'E' : 'S', grupo.materiaClave,
+  ];
+
+  static Future<GrupoDocente> _grupoPropio(DatabaseExecutor db, int docenteId,
+      int grupoId) async {
+    if (docenteId <= 0 || grupoId <= 0) throw ArgumentError('Asignación inválida');
+    final rows = await db.query('grupos_docente',
+      where: 'id = ? AND docente_id = ?', whereArgs: [grupoId, docenteId], limit: 1);
+    if (rows.isEmpty) throw StateError('El grupo no pertenece al docente.');
+    return GrupoDocente.fromMap(rows.first);
+  }
+
+  /// Recupera integrantes desde registros previos sin modificar esos registros.
+  /// Solo se consideran coincidencias exactas del docente y la asignación.
+  static Future<void> _recuperarPadron(DatabaseExecutor db, GrupoDocente grupo) async {
+    if (!grupo.activo) return;
+    final miembros = await db.query('padron_grupo_materia', columns: ['curp'],
+      where: 'docente_id = ? AND grupo_docente_id = ? AND activo = 1',
+      whereArgs: [grupo.docenteId, grupo.id]);
+    final conocidos = miembros.map((r) => r['curp'].toString()).toSet();
+    final rows = await db.query('registros',
+      where: "($_filtroRegistrosPadron) AND LOWER(TRIM(tipo_registro)) IN ('asistencia', 'justificada') AND TRIM(session_id) <> ''",
+      whereArgs: _argsRegistrosPadron(grupo), orderBy: 'fecha_hora_escaneo ASC, id_registro ASC');
+    for (final row in rows) {
+      final curp = (row['curp'] ?? '').toString().trim().toUpperCase();
+      if (curp.isEmpty || !conocidos.add(curp)) continue;
+      await db.insert('alumnos', {
+        'curp': curp, 'nombre': row['nombre'], 'matricula': row['matricula'],
+        'identificador': row['matricula'], 'plantel': row['plantel'],
+        'semestre': row['semestre'], 'grupo': row['grupo'],
+        'turno': row['turno'], 'modalidad': row['modalidad'],
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      await _incorporarPadron(db, grupo.docenteId, grupo.id!, curp,
+        (row['fecha_hora_escaneo'] ?? '').toString());
+    }
+  }
+
+  /// Si una sesión se corrige a otra materia, mueve los integrantes que
+  /// solo tenían registros en la materia original y recupera el destino.
+  static Future<void> _reconciliarCambioMateria(DatabaseExecutor db,
+      int docenteId, List<Map<String, Object?>> anteriores, int nuevoGrupoId) async {
+    final grupos = (await db.query('grupos_docente', where: 'docente_id = ?',
+      whereArgs: [docenteId])).map(GrupoDocente.fromMap).toList();
+    for (final grupo in grupos) {
+      if (grupo.id == nuevoGrupoId) {
+        await _recuperarPadron(db, grupo);
+        continue;
+      }
+      final args = _argsRegistrosPadron(grupo);
+      final afectados = anteriores.where((r) => r['grupo_docente_id'] == grupo.id ||
+        ((r['grupo_docente_id'] == null || r['grupo_docente_id'] == 0) &&
+          r['plantel'] == args[2] && r['semestre'] == args[3] && r['grupo'] == args[4] &&
+          r['turno'] == args[5] && r['modalidad'] == args[6] && r['materia_clave'] == args[7]))
+        .map((r) => (r['curp'] ?? '').toString().trim().toUpperCase()).toSet();
+      for (final curp in afectados) {
+        final restantes = await db.query('registros', columns: ['id_registro'],
+          where: '($_filtroRegistrosPadron) AND UPPER(TRIM(curp)) = ?',
+          whereArgs: [...args, curp], limit: 1);
+        if (restantes.isEmpty) {
+          await db.delete('padron_grupo_materia',
+            where: 'docente_id = ? AND grupo_docente_id = ? AND curp = ?',
+            whereArgs: [docenteId, grupo.id, curp]);
+        }
+      }
+    }
+  }
+
+  /// Elimina únicamente la pertenencia y el historial del alumno en esta
+  /// asignación. Las sesiones se conservan aunque queden sin registros.
+  static Future<void> eliminarAlumnoDelGrupo({required int docenteId,
+      required int grupoDocenteId, required String curp}) async {
+    final db = await DatabaseService.database;
+    final clave = curp.trim().toUpperCase();
+    if (clave.isEmpty) throw ArgumentError('CURP inválida');
+    await db.transaction((txn) async {
+      final grupo = await _grupoPropio(txn, docenteId, grupoDocenteId);
+      await txn.delete('registros',
+        where: '($_filtroRegistrosPadron) AND UPPER(TRIM(curp)) = ?',
+        whereArgs: [..._argsRegistrosPadron(grupo), clave]);
+      await txn.delete('padron_grupo_materia',
+        where: 'docente_id = ? AND grupo_docente_id = ? AND curp = ?',
+        whereArgs: [docenteId, grupoDocenteId, clave]);
+      await txn.rawDelete('''DELETE FROM alumnos WHERE curp = ?
+        AND NOT EXISTS (SELECT 1 FROM registros r WHERE UPPER(TRIM(r.curp)) = alumnos.curp)
+        AND NOT EXISTS (SELECT 1 FROM padron_grupo_materia p WHERE p.curp = alumnos.curp)''', [clave]);
+      await txn.delete('app_state', where: 'key = ?', whereArgs: [_ultimoCodigoKey(docenteId)]);
+    });
+  }
+
+  /// Para historial corregido a una materia sin asignación configurada.
+  /// Nunca toca registros vinculados a otro grupo ni elimina sesiones.
+  static Future<void> eliminarAlumnoDeHistorial({required int docenteId,
+      required String plantel, required String semestre, required String grupo,
+      required String turno, required String modalidad, required String materiaClave,
+      required String curp}) async {
+    final clave = curp.trim().toUpperCase();
+    if (docenteId <= 0 || clave.isEmpty || materiaClave.isEmpty) {
+      throw ArgumentError('Asignación inválida');
+    }
+    final db = await DatabaseService.database;
+    await db.transaction((txn) async {
+      await txn.delete('registros', where: '''docente_id = ?
+        AND COALESCE(grupo_docente_id, 0) = 0 AND plantel = ?
+        AND semestre = ? AND grupo = ? AND turno = ? AND modalidad = ?
+        AND materia_clave = ? AND UPPER(TRIM(curp)) = ?''',
+        whereArgs: [docenteId, plantel, semestre, grupo, turno, modalidad, materiaClave, clave]);
+      await txn.rawDelete('''DELETE FROM alumnos WHERE curp = ?
+        AND NOT EXISTS (SELECT 1 FROM registros r WHERE UPPER(TRIM(r.curp)) = alumnos.curp)
+        AND NOT EXISTS (SELECT 1 FROM padron_grupo_materia p WHERE p.curp = alumnos.curp)''', [clave]);
+      await txn.delete('app_state', where: 'key = ?', whereArgs: [_ultimoCodigoKey(docenteId)]);
+    });
+  }
+
   static Future<bool> alumnoPerteneceAPadron({
     required int docenteId,
     required int grupoDocenteId,
@@ -1534,7 +1796,10 @@ static Future<int> contarRegistrosSincronizados() async {
   }) async {
     final db = await DatabaseService.database;
 
-    final rows = await db.rawQuery(
+    return db.transaction((txn) async {
+      final grupo = await _grupoPropio(txn, docenteId, grupoDocenteId);
+      await _recuperarPadron(txn, grupo);
+      final rows = await txn.rawQuery(
       '''
       SELECT
         p.id,
@@ -1556,34 +1821,18 @@ static Future<int> contarRegistrosSincronizados() async {
       [docenteId, grupoDocenteId],
     );
 
-    return rows.map(PadronAlumno.fromMap).toList();
+      return rows.map(PadronAlumno.fromMap).toList();
+    });
   }
 
+  /// Alias conservado por compatibilidad. La eliminación ahora es definitiva
+  /// dentro de esta asignación, no una baja lógica.
   static Future<void> quitarAlumnoDelPadron({
     required int docenteId,
     required int grupoDocenteId,
     required String curp,
-  }) async {
-    final db = await DatabaseService.database;
-
-    await db.update(
-      'padron_grupo_materia',
-      {
-        'activo': 0,
-        'fecha_baja': DateTime.now().toIso8601String(),
-      },
-      where: '''
-        docente_id = ?
-        AND grupo_docente_id = ?
-        AND curp = ?
-      ''',
-      whereArgs: [
-        docenteId,
-        grupoDocenteId,
-        curp.trim().toUpperCase(),
-      ],
-    );
-  }
+  }) => eliminarAlumnoDelGrupo(docenteId: docenteId,
+    grupoDocenteId: grupoDocenteId, curp: curp);
 
   static Future<List<PadronAlumno>> obtenerAlumnosSinRegistroEnSesion({
     required int docenteId,

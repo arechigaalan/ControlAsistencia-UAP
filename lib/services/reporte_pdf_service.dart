@@ -1,3 +1,4 @@
+
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
@@ -172,8 +173,9 @@ class ReportePdfService {
               borderRadius: pw.BorderRadius.circular(6),
             ),
             child: pw.Text(
-              'Nota: el porcentaje de asistencia considera como válidas tanto '
-              'las asistencias registradas como las faltas justificadas.',
+              'Nota: el porcentaje considera asistencias y justificadas como válidas. '
+              'Solo se cuentan sesiones con al menos un registro válido. '
+              'El padrón completo se evalúa en todas las sesiones del parcial.',
               style: const pw.TextStyle(
                 color: _grisTexto,
                 fontSize: 8,
@@ -267,7 +269,7 @@ class ReportePdfService {
             ),
             decoration: pw.BoxDecoration(
               color: _dorado,
-              borderRadius: pw.BorderRadius.circular(10),
+              borderRadius: pw.BorderRadius.circular(999),
             ),
             child: pw.Text(
               'PARCIAL ${datos.parcial}',
@@ -474,10 +476,13 @@ class ReportePdfService {
         ),
         children: [
           _celda(''),
-          _celda('PROMEDIO DEL GRUPO', negrita: true, color: _azul),
-          _celda(''),
-          _celda(''),
-          _celda(''),
+          _celda('TOTALES / PROMEDIO DEL GRUPO', negrita: true, color: _azul),
+          _celda('${datos.alumnos.fold<int>(0, (n, a) => n + a.asistencias)}',
+            alineacion: pw.Alignment.center, negrita: true, color: _azul),
+          _celda('${datos.alumnos.fold<int>(0, (n, a) => n + a.justificadas)}',
+            alineacion: pw.Alignment.center, negrita: true, color: _azul),
+          _celda('${datos.totalFaltas}', alineacion: pw.Alignment.center,
+            negrita: true, color: _azul),
           _celda(
             '${datos.promedioAsistencia.toStringAsFixed(0)}%',
             alineacion: pw.Alignment.center,

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import '../widgets/dialogo_eliminacion.dart';
 
 import '../models/materia.dart';
+import '../models/grupo_docente.dart';
 import '../services/local_storage.dart';
 import '../services/auth_service.dart';
 import '../services/materias_service.dart';
@@ -26,25 +28,15 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
     cargarGrupos();
   }
 
-  ButtonStyle _secondaryDialogButtonStyle() {
-    return FilledButton.styleFrom(
-      backgroundColor: const Color(0xFF01152E),
-      foregroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      minimumSize: const Size(110, 48),
-      textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-    );
-  }
+  String _claveGrupo(String plantel, String semestre, String grupo,
+      String turno, String modalidad, String materia) =>
+      [plantel.replaceFirst(RegExp(r'^Plantel '), ''), semestre, grupo,
+        turno == '1' ? 'Matutino' : turno == '2' ? 'Vespertino' : turno == '4' ? 'Sabatino' : turno,
+        modalidad == 'E' ? 'Escolarizado' : modalidad == 'S' ? 'Semiescolarizado' : modalidad,
+        materia].join('|');
 
-  ButtonStyle _primaryDialogButtonStyle() {
-    return FilledButton.styleFrom(
-      backgroundColor: const Color(0xFFE3C076),
-      foregroundColor: const Color(0xFF01152E),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      minimumSize: const Size(110, 48),
-      textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-    );
-  }
+  String _claveConfigurado(GrupoDocente g) => _claveGrupo(g.plantel, g.semestre,
+      g.grupo, g.turno, g.modalidad, g.materiaClave);
 
   Future<void> cargarGrupos() async {
     docenteId = await AuthService.obtenerDocenteIdInt();
@@ -59,11 +51,26 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
       for (final materia in catalogo) materia.clave: materia,
     };
 
+    final configurados = await LocalStorage.obtenerGruposDocente(docenteId, soloActivos: false);
+    final porClave = {for (final g in configurados) _claveConfigurado(g): g};
+    final conteos = <int, int>{};
+    for (final g in configurados) {
+      if (!g.activo || g.id == null) continue;
+      final padron = await LocalStorage.obtenerPadronGrupoMateria(
+        docenteId: docenteId, grupoDocenteId: g.id!);
+      conteos[g.id!] = padron.length;
+    }
+    final clavesVistas = <String>{};
     final lista = rows.map((row) {
       final materiaClave = (row['materia_clave'] ?? '').toString();
       final materiaCatalogo = materiasPorClave[materiaClave];
 
+      final clave = _claveGrupo('${row['plantel'] ?? ''}', '${row['semestre'] ?? ''}',
+        '${row['grupo'] ?? ''}', '${row['turno'] ?? ''}', '${row['modalidad'] ?? ''}', materiaClave);
+      clavesVistas.add(clave);
+      final configurado = porClave[clave];
       return _GrupoResumen(
+        grupoDocenteId: configurado?.id,
         plantel: (row['plantel'] ?? '').toString(),
         semestre: (row['semestre'] ?? '').toString(),
         grupo: (row['grupo'] ?? '').toString(),
@@ -72,11 +79,30 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
         materiaClave: materiaClave,
         materiaNombre: (row['materia_nombre'] ?? '').toString(),
         materiaPlan: materiaCatalogo?.plan ?? '',
-        totalAlumnos: row['total_alumnos'] is int
+        totalAlumnos: conteos[configurado?.id] ?? (row['total_alumnos'] is int
             ? row['total_alumnos'] as int
-            : int.tryParse((row['total_alumnos'] ?? '0').toString()) ?? 0,
+            : int.tryParse((row['total_alumnos'] ?? '0').toString()) ?? 0),
       );
     }).toList();
+    // El padrón sigue disponible incluso si se borraron todas sus asistencias.
+    for (final g in configurados) {
+      final total = conteos[g.id] ?? 0;
+      if (!g.activo || total == 0 || !clavesVistas.add(_claveConfigurado(g))) continue;
+      lista.add(_GrupoResumen(grupoDocenteId: g.id, plantel: 'Plantel ${g.plantel}',
+        semestre: g.semestre, grupo: g.grupo,
+        turno: g.turno == 'Matutino' ? '1' : g.turno == 'Vespertino' ? '2' : '4',
+        modalidad: g.modalidad == 'Escolarizado' ? 'E' : 'S',
+        materiaClave: g.materiaClave, materiaNombre: g.materiaNombre,
+        materiaPlan: g.plan, totalAlumnos: total));
+    }
+    lista.sort((a, b) {
+      final comparacion = a.plantel.compareTo(b.plantel);
+      if (comparacion != 0) return comparacion;
+      final semestre = a.semestre.compareTo(b.semestre);
+      if (semestre != 0) return semestre;
+      final grupo = a.grupo.compareTo(b.grupo);
+      return grupo != 0 ? grupo : a.materiaNombre.compareTo(b.materiaNombre);
+    });
 
     if (!mounted) return;
 
@@ -192,51 +218,13 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
       return;
     }
 
-    final planActual = g.materiaPlan.isEmpty
-        ? 'Plan no identificado'
-        : 'Plan ${g.materiaPlan}';
-
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Cambiar materia'),
-        content: Text(
-          'Grupo: ${g.plantel} · ${g.semestre}° ${g.grupo}\n\n'
-          'Materia actual:\n'
-          '${g.materiaNombre}\n'
-          '$planActual · Clave ${g.materiaClave}\n\n'
-          'Nueva materia:\n'
-          '${nuevaMateria.nombre}\n'
-          'Plan ${nuevaMateria.plan} · Clave ${nuevaMateria.clave}\n\n'
-          'Se actualizarán las sesiones y asistencias existentes de este '
-          'grupo. Los registros afectados volverán a quedar pendientes de '
-          'sincronización.',
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-        actions: [
-          OverflowBar(
-            spacing: 10,
-            overflowSpacing: 10,
-            alignment: MainAxisAlignment.end,
-            children: [
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                style: _secondaryDialogButtonStyle(),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                style: _primaryDialogButtonStyle(),
-                child: const Text('Cambiar'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    if (confirmar != true) return;
+    final confirmar = await mostrarDialogoConfirmacion(context,
+      titulo: 'Cambiar materia', principal: '${g.semestre}° ${g.grupo}',
+      secundario: '${g.materiaNombre} → ${nuevaMateria.nombre}',
+      detalle: 'Plan ${nuevaMateria.plan}',
+      aviso: 'Se actualizarán las sesiones y registros existentes; quedarán pendientes de sincronización.',
+      accion: 'Cambiar', icono: Icons.edit_outlined);
+    if (!mounted || confirmar != true) return;
 
     try {
       final actualizados = await LocalStorage.actualizarMateriaGrupo(
@@ -295,44 +283,10 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
   }
 
   Future<void> eliminarGrupo(_GrupoResumen g) async {
-    final confirmar = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        bool habilitado = false;
-        return StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
-          scrollable: true,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text('Eliminar grupo'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Se eliminarán todos los registros del grupo:\n\n'
-                '${g.plantel} · ${g.semestre}° ${g.grupo} · ${g.materiaNombre}\n\n'
-                'Esta acción no se puede deshacer. Escribe ELIMINAR para continuar.'),
-            const SizedBox(height: 14),
-            TextField(
-              textCapitalization: TextCapitalization.characters,
-              autocorrect: false,
-              onChanged: (value) => setDialogState(() {
-                habilitado = value.trim().toUpperCase() == 'ELIMINAR';
-              }),
-              decoration: const InputDecoration(labelText: 'Confirmación', border: OutlineInputBorder()),
-            ),
-          ]),
-          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-          actions: [Row(children: [
-            Expanded(child: FilledButton(onPressed: () => Navigator.pop(ctx, false),
-              style: _secondaryDialogButtonStyle().copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 48)), padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
-              child: const Text('Cancelar', textAlign: TextAlign.center))),
-            const SizedBox(width: 10),
-            Expanded(child: FilledButton(onPressed: habilitado ? () => Navigator.pop(ctx, true) : null,
-              style: _primaryDialogButtonStyle().copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 48)), padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
-              child: const Text('Eliminar', textAlign: TextAlign.center))),
-          ])],
-        ));
-      },
-    );
-
+    final confirmar = await mostrarDialogoEliminacion(context,
+      titulo: 'Eliminar grupo', principal: '${g.semestre}° ${g.grupo}',
+      secundario: g.materiaNombre, detalle: g.plantel,
+      aviso: 'Se eliminarán todos los registros y el padrón de esta asignación.');
     if (!mounted || confirmar != true) return;
 
     await LocalStorage.eliminarGrupoMateria(
@@ -363,8 +317,9 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
     }
 
     if (grupos.isEmpty) {
-      return const Scaffold(
-        body: Center(child: Text('No hay grupos detectados')),
+      return Scaffold(
+        appBar: AppBar(title: const Text('Estadísticas por grupo')),
+        body: const Center(child: Text('Aún no hay alumnos registrados')),
       );
     }
 
@@ -384,12 +339,13 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
             child: InkWell(
               borderRadius: BorderRadius.circular(18),
               onLongPress: () => mostrarAccionesGrupo(g),
-              onTap: () {
-                Navigator.push(
+              onTap: () async {
+                await Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => DetalleEstadisticasGrupoPage(
-              docenteId: docenteId,
+                      docenteId: docenteId,
+                      grupoDocenteId: g.grupoDocenteId,
                       plantel: g.plantel,
                       semestre: g.semestre,
                       grupo: g.grupo,
@@ -400,6 +356,7 @@ class _EstadisticasGruposPageState extends State<EstadisticasGruposPage> {
                     ),
                   ),
                 );
+                if (mounted) await cargarGrupos();
               },
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -637,6 +594,7 @@ class _SelectorMateriaGrupoState extends State<_SelectorMateriaGrupo> {
 }
 
 class _GrupoResumen {
+  final int? grupoDocenteId;
   final String plantel;
   final String semestre;
   final String grupo;
@@ -648,6 +606,7 @@ class _GrupoResumen {
   final int totalAlumnos;
 
   _GrupoResumen({
+    this.grupoDocenteId,
     required this.plantel,
     required this.semestre,
     required this.grupo,
